@@ -178,11 +178,14 @@ public class Launcher extends Activity {
         progressBar.setVisibility(View.GONE);
         root.addView(progressBar);
 
+        android.widget.HorizontalScrollView btnScroll = new android.widget.HorizontalScrollView(this);
+        btnScroll.setHorizontalScrollBarEnabled(true);
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER_VERTICAL);
         btnRow.setPadding(0, 10, 0, 14);
-        root.addView(btnRow);
+        btnScroll.addView(btnRow);
+        root.addView(btnScroll);
 
         playBtn = makeButton(getString(R.string.btn_play), "#8B2222");
         playBtn.setOnClickListener(v -> launchGame());
@@ -242,7 +245,7 @@ public class Launcher extends Activity {
         root.addView(resGroup);
 
         android.widget.HorizontalScrollView drvScroll = new android.widget.HorizontalScrollView(this);
-        drvScroll.setHorizontalScrollBarEnabled(false);
+        drvScroll.setHorizontalScrollBarEnabled(true);
         LinearLayout drvRow = new LinearLayout(this);
         drvRow.setOrientation(LinearLayout.HORIZONTAL);
         drvRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -266,12 +269,26 @@ public class Launcher extends Activity {
         });
         drvRow.addView(removeDrvBtn);
 
+        /* Dedicated display row so Blue Tint Fix (R↔B) & Aspect Ratio are always visible without scrolling on handhelds/phones. */
+        android.widget.HorizontalScrollView dispScroll = new android.widget.HorizontalScrollView(this);
+        dispScroll.setHorizontalScrollBarEnabled(true);
+        LinearLayout dispRow = new LinearLayout(this);
+        dispRow.setOrientation(LinearLayout.HORIZONTAL);
+        dispRow.setGravity(Gravity.CENTER_VERTICAL);
+        dispRow.setPadding(0, 8, 0, 4);
+        dispScroll.addView(dispRow);
+        root.addView(dispScroll);
+
         swapRbBtn = makeButton("", "#2B2936");
         swapRbBtn.setOnClickListener(v -> toggleSwapRb());
-        drvRow.addView(swapRbBtn);
+        dispRow.addView(swapRbBtn);
+
+        aspectBtn = makeButton("", "#263244");
+        aspectBtn.setOnClickListener(v -> cycleAspectMode());
+        dispRow.addView(aspectBtn);
 
         android.widget.HorizontalScrollView perfScroll = new android.widget.HorizontalScrollView(this);
-        perfScroll.setHorizontalScrollBarEnabled(false);
+        perfScroll.setHorizontalScrollBarEnabled(true);
         LinearLayout perfRow = new LinearLayout(this);
         perfRow.setOrientation(LinearLayout.HORIZONTAL);
         perfRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -282,10 +299,6 @@ public class Launcher extends Activity {
         presetBtn = makeButton("", "#263B32");
         presetBtn.setOnClickListener(v -> cyclePerfPreset());
         perfRow.addView(presetBtn);
-
-        aspectBtn = makeButton("", "#263244");
-        aspectBtn.setOnClickListener(v -> cycleAspectMode());
-        perfRow.addView(aspectBtn);
 
         importSaveBtn = makeButton(getString(R.string.btn_import_save), "#2B2936");
         importSaveBtn.setOnClickListener(v -> {
@@ -308,7 +321,7 @@ public class Launcher extends Activity {
 
         /* Dedicated diagnostics row so Copy Log and Export Log (GitHub) are always visible on phone screens. */
         android.widget.HorizontalScrollView logScroll = new android.widget.HorizontalScrollView(this);
-        logScroll.setHorizontalScrollBarEnabled(false);
+        logScroll.setHorizontalScrollBarEnabled(true);
         LinearLayout logRow = new LinearLayout(this);
         logRow.setOrientation(LinearLayout.HORIZONTAL);
         logRow.setGravity(Gravity.CENTER_VERTICAL);
