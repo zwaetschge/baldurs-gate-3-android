@@ -2,6 +2,19 @@
 
 All notable changes to **Baldur's Gate 3 for Android (Clean-Room Lazy JIT & Self-Build AOT)** will be documented in this file.
 
+## [0.2.22] - 2026-12-10
+
+### Fixed (Flickering/Missing Textures, Broken Water, Intro Flicker & 8 GB Act 3 Freezes/OOM — Issues #8 & #9)
+- **Disabled Virtual Texturing Feedback Amortization (`BG3_VT_AMORT=0`) and Half-Rate Volumetric Fog (`BG3_HALF_FOG=0`) by Default (`runtime/src/vk_bridge.c`):**
+  - Both compute-pass amortizations were enabled by default on Android starting in `v0.2.18`/`v0.2.19`. Skipping BG3's VT feedback compute caused missing/late textures, dark flickering surfaces, and blinking puddles/water across all GPUs and Vulkan drivers (custom Turnip, bundled Turnip, and System Adreno), while skipping odd-frame volumetric fog froxel passes caused alternating-frame intro, underground, and water-lighting flicker.
+  - Restoring both defaults to `0` returns rendering to exact `v0.2.17` visual fidelity while keeping all flicker-free `v0.2.18–v0.2.21` CPU, loading, scheduler, FSR 1.0+SMAA, clean-quit, and persistent pipeline-cache improvements — and restores direct ARM64 `BLR` fast-path dispatch for `vkCmdDispatch` & `vkCmdBindPipeline`.
+- **Eliminated 8 GB Act 3 Multi-Second Freezes & OOM Crashes (`runtime/src/libc_shim.c`, `runtime/src/vk_bridge.c`, `SaveManager.java`):**
+  - Rate-limited `bg3_reclaim_memory()` (`M_PURGE` max once/10 s, stop-the-world `M_PURGE_ALL` max once/20 s) so rapid Android `onTrimMemory(15)` bursts (~every 0.9 s in Act 3) no longer cause 1.7–4.5 s heap-lock freezes, and relaxed the per-frame reclaim check from every 30 frames to every 120 frames.
+  - Skipped periodic in-game `bg3_vk_save_pipeline_cache(0)` (~70 MB temporary allocation) on `<=9.5 GB` devices when `MemAvailable < 850 MB` (boot & clean-exit pipeline cache saves still always run).
+  - Updated `60 FPS Perf` on `<=9.5 GB` devices to set `TextureDetail = 3` and `TerrainTextureDetail = 3` (true **Low** in BG3's 4-tier `0=Ultra..3=Low` enum instead of Medium `2`), adding ~500 MB RAM headroom in Act 3 while leaving `>9.5 GB` devices unchanged at High (`1`).
+- **Cleaner Diagnostic Logs (`android/native/android_main.c`, `runtime/src/libc_shim.c`):**
+  - Cleared stale `last_crash.log` on clean `exit(0)` and stamped crash entries with a Unix timestamp (`ts=`) so old crashes from prior builds do not pollute newly exported logs.
+
 ## [0.2.21] - 2026-12-10
 
 ### Fixed (Intro / Title Screen Flicker Regression from v0.2.20)

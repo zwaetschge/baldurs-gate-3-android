@@ -315,6 +315,12 @@ void bg3_android_audio_shutdown(void) {
  * Crash Handler (logcat + <userDir>/last_crash.log)
  * ============================================================================ */
 
+void bg3_android_clear_crash_log(void) {
+    if (g_crash_log_path[0]) {
+        unlink(g_crash_log_path);
+    }
+}
+
 static void android_crash_handler(int sig, siginfo_t *si, void *uctx) {
     ucontext_t *uc = (ucontext_t *)uctx;
 #if defined(__aarch64__)
@@ -329,10 +335,13 @@ static void android_crash_handler(int sig, siginfo_t *si, void *uctx) {
     Dl_info dli;
     memset(&dli, 0, sizeof(dli));
     dladdr((void *)pc, &dli);
+    struct timespec rts;
+    memset(&rts, 0, sizeof(rts));
+    clock_gettime(CLOCK_REALTIME, &rts);
     char msg[960];
     int n = snprintf(msg, sizeof(msg),
-             "[CRASH] sig=%d addr=%p host_pc=0x%zx (%s!%s+0x%zx) jit_guest_fn=0x%llx+0x%zx rip=0x%llx (%s) rdi=0x%llx rsi=0x%llx rdx=0x%llx rsp=0x%llx",
-             sig, si->si_addr, pc,
+             "[CRASH ts=%lld] sig=%d addr=%p host_pc=0x%zx (%s!%s+0x%zx) jit_guest_fn=0x%llx+0x%zx rip=0x%llx (%s) rdi=0x%llx rsi=0x%llx rdx=0x%llx rsp=0x%llx",
+             (long long)rts.tv_sec, sig, si->si_addr, pc,
              dli.dli_fname ? dli.dli_fname : "?",
              dli.dli_sname ? dli.dli_sname : "?",
              dli.dli_saddr ? (pc - (size_t)dli.dli_saddr) : 0,

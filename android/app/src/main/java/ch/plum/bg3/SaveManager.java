@@ -147,8 +147,10 @@ public final class SaveManager {
             putInt(entries, "ShadowQuality", 2);
             putInt(entries, "CloudsQuality", 3);
             putInt(entries, "FogQuality", 3);
-            putInt(entries, "TerrainTextureDetail", lowRam ? 2 : 1);
-            putInt(entries, "TextureDetail", lowRam ? 2 : 1);
+            // TextureDetail / TerrainTextureDetail use 4 tiers (0=Ultra, 1=High, 2=Medium, 3=Low):
+            // use true Low (3) on <=9.5 GB devices to prevent Act 3 OOM crashes (#9), High (1) on >9.5 GB.
+            putInt(entries, "TerrainTextureDetail", lowRam ? 3 : 1);
+            putInt(entries, "TextureDetail", lowRam ? 3 : 1);
             putInt(entries, "TextureFiltering", 1);
             putInt(entries, "SSAOEnabled", 0);
             putInt(entries, "DOF", 0);

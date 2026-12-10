@@ -280,6 +280,7 @@ void bg3_android_audio_write(const float *interleaved, int frames);
 uint32_t bg3_android_audio_writable_frames(void);
 uint32_t bg3_android_audio_underruns(void);
 void bg3_android_audio_shutdown(void);
+void bg3_android_clear_crash_log(void);
 
 #ifdef __cplusplus
 }

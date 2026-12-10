@@ -1143,14 +1143,30 @@ int bg3_is_low_ram(void) {
 
 void bg3_reclaim_memory(int aggressive) {
 #ifdef __ANDROID__
+    static uint64_t s_last_purge_ns = 0;
+    static uint64_t s_last_purge_all_ns = 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now_ns = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+
+    /* Rate-limit Scudo heap purges so rapid Android onTrimMemory(15) bursts (every ~0.9 s on
+     * 8 GB devices in Act 3) never stall all game threads behind M_PURGE_ALL's stop-the-world lock. */
+    uint64_t prev = __atomic_load_n(&s_last_purge_ns, __ATOMIC_RELAXED);
+    if (now_ns - prev >= 10000000000ULL &&
+        __atomic_compare_exchange_n(&s_last_purge_ns, &prev, now_ns, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
 #ifdef M_PURGE
-    mallopt(M_PURGE, 0);
+        mallopt(M_PURGE, 0);
 #endif
-    bg3_elf_evict_text();
+        bg3_elf_evict_text();
+    }
     if (aggressive) {
+        uint64_t prev_all = __atomic_load_n(&s_last_purge_all_ns, __ATOMIC_RELAXED);
+        if (now_ns - prev_all >= 20000000000ULL &&
+            __atomic_compare_exchange_n(&s_last_purge_all_ns, &prev_all, now_ns, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
 #ifdef M_PURGE_ALL
-        mallopt(M_PURGE_ALL, 0);
+            mallopt(M_PURGE_ALL, 0);
 #endif
+        }
     }
 #else
     (void)aggressive;
@@ -1442,6 +1458,9 @@ static int32_t shim_exit(SeCpu *c) {
         g_bg3_should_quit = 1;
         bg3_vk_save_pipeline_cache(1);
         bg3_android_audio_shutdown();
+        if (code == 0) {
+            bg3_android_clear_crash_log();
+        }
         fflush(NULL);
         _exit(code);
     }

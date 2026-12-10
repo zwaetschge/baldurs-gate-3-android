@@ -1302,11 +1302,10 @@ static inline int vk_prof_enabled(void) {
 static inline int vk_half_fog_enabled(void) {
     if (g_half_fog < 0) {
         const char *e = getenv("BG3_HALF_FOG");
-#ifdef __ANDROID__
-        g_half_fog = (e && e[0]) ? atoi(e) : 1;
-#else
-        g_half_fog = (e && e[0] == '1') ? 1 : 0;
-#endif
+        /* Default OFF: BG3 temporally reprojects volumetric fog & water lighting across frames;
+         * skipping odd frames causes alternating-frame lighting/water flicker on all GPUs/drivers.
+         * Opt-in via BG3_HALF_FOG=1 only. */
+        g_half_fog = (e && e[0]) ? atoi(e) : 0;
     }
     return g_half_fog;
 }
@@ -1324,13 +1323,10 @@ static inline int vk_no_zpre_enabled(void) {
 static inline int vk_vt_amort_enabled(void) {
     if (g_vt_amort < 0) {
         const char *e = getenv("BG3_VT_AMORT");
-#ifdef __ANDROID__
-        /* Default 1 on Android: amortize heavy Virtual Texturing feedback compute (tex>=200,
-         * 2.4-3.5 ms/frame in Act 3 Lower City) to every 3rd frame with zero visual loss. */
-        g_vt_amort = (e && e[0]) ? atoi(e) : 1;
-#else
+        /* Default OFF: skipping BG3's Virtual Texturing feedback compute causes delayed/missing
+         * textures, flickering dark surfaces, and blinking water/puddles on all GPUs/drivers
+         * (issues #8/#9). Opt-in via BG3_VT_AMORT=1..6 only. */
         g_vt_amort = (e && e[0]) ? atoi(e) : 0;
-#endif
     }
     return g_vt_amort;
 }
@@ -4916,18 +4912,27 @@ static int32_t vk_custom_QueuePresentKHR(SeCpu *c, void *ctx) {
         }
     }
     if (bg3_is_low_ram()) {
-        if ((frames % 180ULL) == 0ULL) {
+        if ((frames % 360ULL) == 0ULL) {
             bg3_reclaim_memory(0);
-        } else if ((frames % 30ULL) == 0ULL) {
+        } else if ((frames % 120ULL) == 0ULL) {
             uint64_t avail_mb = vk_read_mem_available_mb();
             if (avail_mb > 0 && avail_mb < 750ULL) {
-                bg3_reclaim_memory(1);
+                bg3_reclaim_memory(avail_mb < 450ULL ? 1 : 0);
             }
         }
     }
     if (frames == 600ULL || frames == 3200ULL || (frames > 3200ULL && (frames % 3600ULL) == 0ULL)) {
-        /* Persist compiled Vulkan GPU pipelines automatically after startup LoadPsoCache & periodically in-game */
-        bg3_vk_save_pipeline_cache(0);
+        /* Persist compiled Vulkan GPU pipelines automatically after startup LoadPsoCache & periodically in-game.
+         * On 8 GB low-RAM devices, skip periodic in-game saves when MemAvailable is tight (<850 MB)
+         * because vkGetPipelineCacheData temporarily allocates ~70 MB (boot & clean-exit saves still run). */
+        int allow_save = 1;
+        if (frames > 3200ULL && bg3_is_low_ram()) {
+            uint64_t avail_mb = vk_read_mem_available_mb();
+            if (avail_mb > 0 && avail_mb < 850ULL) allow_save = 0;
+        }
+        if (allow_save) {
+            bg3_vk_save_pipeline_cache(0);
+        }
     }
     if (frames <= 5) {
         LOGI("vkQueuePresentKHR frame=%llu res=%d", (unsigned long long)frames, (int)r);
