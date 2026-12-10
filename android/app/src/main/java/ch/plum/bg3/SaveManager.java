@@ -130,15 +130,27 @@ public final class SaveManager {
             putInt(entries, "DOF", 0);
             putInt(entries, "DOFQuality", 0);
             putInt(entries, "SSSS", 0);
-            putInt(entries, "BloomEnabled", 1);
+            putInt(entries, "BloomEnabled", lowRam ? 0 : 1);
             putInt(entries, "GodRaysEnabled", 0);
-            putInt(entries, "AntiAliasing", 0);         // FSR 2.2 handles temporal AA
             putInt(entries, "CASEnabled", 0);
             putFloat(entries, "CASSharpness", 0.65f);
             putFloat(entries, "UpscaleSharpness", 0.65f);
             putInt(entries, "TripleBuffering", 0);
-            putInt(entries, "ResolutionUpscaleType", 2); // FSR 2.2
-            putInt(entries, "FSR2Mode", (!lowRam && maxW >= 1600) ? 0 : 1); // 0=Quality (67%), 1=Balanced (59%)
+            if (lowRam) {
+                /* On 8 GB handhelds/tablets (e.g. Retroid Pocket 6 SD 8 Gen 2, Tab S8 Ultra SD 8 Gen 1),
+                 * FSR 2.2 + its mandatory Velocity pass cost ~7.8 ms GPU + ~100 animated NPC draws/frame
+                 * in Act 3 Lower City. Native FSR 1.0 Balanced (2 = 59%, matching FSR2 Balanced internal
+                 * resolution, + RCAS 0.65) + SMAA eliminates both FSR 2.2 compute overhead and the
+                 * Velocity pass while keeping crisp edges! */
+                putInt(entries, "AntiAliasing", 1);          // SMAA (crisp edges, zero Velocity pass!)
+                putInt(entries, "ResolutionUpscaleType", 1); // FSR 1.0 (EASU + RCAS)
+                putInt(entries, "FSR1Mode", 2);              // 2=Balanced (59%, same internal res as FSR2 Balanced)
+                putInt(entries, "FSR2Mode", 1);
+            } else {
+                putInt(entries, "AntiAliasing", 0);          // FSR 2.2 handles temporal AA
+                putInt(entries, "ResolutionUpscaleType", 2); // FSR 2.2
+                putInt(entries, "FSR2Mode", (maxW >= 1600) ? 0 : 1); // 0=Quality (67%), 1=Balanced (59%)
+            }
         } else if (preset == PRESET_NATIVE_NO_FSR) {
             // 100% Native resolution (no FSR) sharp preset: High textures + 16x AF on >9.5 GB devices,
             // TAA + FidelityFX CAS sharpening (zero jaggies, native 1x1 lighting & native dither resolve).

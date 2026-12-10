@@ -2,6 +2,22 @@
 
 All notable changes to **Baldur's Gate 3 for Android (Clean-Room Lazy JIT & Self-Build AOT)** will be documented in this file.
 
+## [0.2.18] - 2026-12-10
+
+### Performance (Act 3 Lower City & 8 GB big.LITTLE Handheld Optimization)
+- **Automatic `big.LITTLE` vs `all-big` CPU Topology Pinning (`runtime/src/pthread_shim.c`):**
+  - Previously, the thread pinner assumed an `all-big` `2+6` layout (Snapdragon 8 Elite), which inadvertently pinned `RenderThread` (`ch.plum.bg3`) and `WT/High/WT_0..2` onto slow in-order Cortex-A510 `LITTLE` cores (`cpu0..3`) on heterogeneous `big.LITTLE` SoCs (Snapdragon 8 Gen 1 `1+3+4`, Snapdragon 8 Gen 2 `1+4+3` e.g. Retroid Pocket 6, Snapdragon 8 Gen 3 `1+5+2`).
+  - Now automatically detects heterogeneous `big.LITTLE` clusters (`min_freq < 75% max_freq`) vs `all-big` SoCs: on `big.LITTLE`, pins `RenderThread`, `GameThread` (including unnamed child threads), `ServerWorker`, and `WT/High/WT_*` exclusively onto the Prime+Big cluster (`nfast=4/5/6`) while relegating `WT/Low/*`, `TextureStreamer`, `WorkerThreadScheduler`, and `GPUDevice` to `LITTLE` cores. `all-big` (Snapdragon 8 Elite) keeps its dedicated `2+6` pinning unchanged.
+  - Fixed stale `tls_is_critical_thread` detection in `bg3_smart_yield()` and widened fast `sched_yield()` handoff before `10 µs`/`50 µs` naps to eliminate fork-join barrier stalls in Act 3.
+- **8 GB Performance Preset: Native FSR 1.0 Balanced + SMAA (`SaveManager.java`):**
+  - Per-pass GPU profiling in Act 3 Lower City showed FSR 2.2 compute (6 passes = `4.9 ms`) + its mandatory Velocity pass (`2.9 ms` + ~100 animated NPC draws/frame) cost `~7.8 ms` GPU per frame on 8 GB Adreno 730/740 handhelds.
+  - On `<=9.5 GB` devices in the **60 FPS Performance** preset, switched to **FSR 1.0 Balanced (`59%`, matching FSR 2.2 Balanced internal resolution + `0.65` RCAS sharpening) + SMAA** with Bloom disabled, eliminating both FSR 2.2 compute overhead and the entire Velocity pass while keeping edges crisp and clean. (`>9.5 GB` devices keep FSR 2.2 Quality / Native unchanged.)
+- **Vulkan Draw-Call Fast Path, 720p VT Feedback & Fog Amortization, and 8 GB VRAM Headroom (`runtime/src/vk_bridge.c`):**
+  - Removed `vk_ubwc_enabled()` from `vk_hooks_active()` (keeping `vkCreateImage` + `vkCreateRenderPass{,2}` UBWC/`STORE_OP_NONE` active) so hot per-draw calls (`vkCmdDrawIndexed`, `vkCmdBeginRenderPass`, `vkCmdPipelineBarrier`) dispatch via direct ARM64 `BLR` to the Vulkan driver.
+  - Lowered `BG3_VT_AMORT=1` (1/3-frame Virtual Texturing feedback compute amortization, `~2.4–3.5 ms` in Act 3 Lower City) and `BG3_HALF_FOG=1` (1/2-frame volumetric fog) thresholds to cover 720p dispatches (`gx>=32, gy>=18` / `8×5×32`), hooked `vkAllocateCommandBuffers` for `VT_AMORT`, and enabled both by default on Android.
+  - Tightened 8 GB `low_ram` VRAM caps (`heap_cap=1792 MiB`, `budget_cap=1280 MiB`, dynamic floor `680 MiB`) and added proactive `bg3_reclaim_memory(1)` every 30 frames below `750 MB` `MemAvailable` to prevent Android `lmkd` kills in Act 3 Lower City.
+  - Kept `TU_DEBUG=flushall` on Mesa Turnip for 100% `VK_ERROR_DEVICE_LOST`-free stability across Act 1 Nautiloid and Act 3 Lower City.
+
 ## [0.2.17] - 2026-12-10
 
 ### Added (Full Virtual Touch Controller, L1/L2/R1/R2, Layout Editor & Visibility Toggle — Issue #5)

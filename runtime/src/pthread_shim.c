@@ -184,11 +184,14 @@ typedef struct GuestThreadLaunch {
  * ============================================================================ */
 static int g_topo_init = 0;
 static int g_topo_ncpu = 0;
+static int g_topo_nfast = 0;
+static int g_topo_is_big_little = 0;
 static int g_topo_order[16]; /* CPU indices sorted descending by max freq */
 static pthread_mutex_t g_topo_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_gamethread_pinned = 0;
 static int g_serverworker_pinned = 0;
 static __thread int tls_is_critical_thread = -1; /* -1 = lazy-detect via PR_GET_NAME */
+static __thread uint32_t tls_name_recheck = 0;
 
 static void init_cpu_topology_once(void) {
     if (__atomic_load_n(&g_topo_init, __ATOMIC_ACQUIRE)) return;
@@ -222,13 +225,34 @@ static void init_cpu_topology_once(void) {
             }
             g_topo_order[j + 1] = c;
         }
-        LOGI("CPU topology (%d cores, prime->perf): [%d(%ldMHz), %d(%ldMHz), %d, %d, %d, %d, %d, %d]",
-             g_topo_ncpu,
+        long max_f = freqs[g_topo_order[0]];
+        long min_f = freqs[g_topo_order[g_topo_ncpu - 1]];
+        /* Distinguish heterogeneous big.LITTLE SoCs (SD 8 Gen 1 1+3+4, SD 8 Gen 2 1+4+3,
+         * SD 8 Gen 3 1+5+2: LITTLE cluster < 75% of Prime clock) from all-Big SoCs
+         * (SD 8 Elite 2+6: Perf cluster ~82% of Prime clock, zero LITTLE cores). */
+        if (max_f > 0 && min_f > 0 && min_f * 100 < max_f * 75) {
+            g_topo_is_big_little = 1;
+            int nf = 0;
+            for (int i = 0; i < g_topo_ncpu; i++) {
+                if (freqs[g_topo_order[i]] * 100 >= max_f * 72) nf++;
+            }
+            if (nf < 4 && g_topo_ncpu >= 4) nf = 4;
+            if (nf > g_topo_ncpu) nf = g_topo_ncpu;
+            g_topo_nfast = nf;
+        } else {
+            g_topo_is_big_little = 0;
+            g_topo_nfast = g_topo_ncpu;
+        }
+        LOGI("CPU topology (%d cores, %s, nfast=%d, prime->little): [%d(%ldMHz), %d(%ldMHz), %d(%ldMHz), %d(%ldMHz), %d(%ldMHz), %d, %d, %d(%ldMHz)]",
+             g_topo_ncpu, g_topo_is_big_little ? "big.LITTLE" : "all-big", g_topo_nfast,
              g_topo_ncpu > 0 ? g_topo_order[0] : -1, g_topo_ncpu > 0 ? freqs[g_topo_order[0]] / 1000 : 0,
              g_topo_ncpu > 1 ? g_topo_order[1] : -1, g_topo_ncpu > 1 ? freqs[g_topo_order[1]] / 1000 : 0,
-             g_topo_ncpu > 2 ? g_topo_order[2] : -1, g_topo_ncpu > 3 ? g_topo_order[3] : -1,
-             g_topo_ncpu > 4 ? g_topo_order[4] : -1, g_topo_ncpu > 5 ? g_topo_order[5] : -1,
-             g_topo_ncpu > 6 ? g_topo_order[6] : -1, g_topo_ncpu > 7 ? g_topo_order[7] : -1);
+             g_topo_ncpu > 2 ? g_topo_order[2] : -1, g_topo_ncpu > 2 ? freqs[g_topo_order[2]] / 1000 : 0,
+             g_topo_ncpu > 3 ? g_topo_order[3] : -1, g_topo_ncpu > 3 ? freqs[g_topo_order[3]] / 1000 : 0,
+             g_topo_ncpu > 4 ? g_topo_order[4] : -1, g_topo_ncpu > 4 ? freqs[g_topo_order[4]] / 1000 : 0,
+             g_topo_ncpu > 5 ? g_topo_order[5] : -1,
+             g_topo_ncpu > 6 ? g_topo_order[6] : -1,
+             g_topo_ncpu > 7 ? g_topo_order[7] : -1, g_topo_ncpu > 7 ? freqs[g_topo_order[7]] / 1000 : 0);
         __atomic_store_n(&g_topo_init, 1, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&g_topo_lock);
@@ -252,12 +276,46 @@ static void reset_tid_to_all_cpus(pid_t tid) {
     (void)sched_setaffinity(tid, sizeof(set), &set);
 }
 
+static void pin_tid_to_fast_cores(pid_t tid) {
+    init_cpu_topology_once();
+    if (g_topo_nfast <= 0) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int i = 0; i < g_topo_nfast; i++) {
+        CPU_SET(g_topo_order[i], &set);
+    }
+    (void)sched_setaffinity(tid, sizeof(set), &set);
+}
+
+static void pin_tid_to_little_cores(pid_t tid) {
+    init_cpu_topology_once();
+    if (!g_topo_is_big_little || g_topo_nfast >= g_topo_ncpu) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        for (int i = 2; i < g_topo_ncpu; i++) {
+            CPU_SET(g_topo_order[i], &set);
+        }
+        (void)sched_setaffinity(tid, sizeof(set), &set);
+        return;
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int i = g_topo_nfast; i < g_topo_ncpu; i++) {
+        CPU_SET(g_topo_order[i], &set);
+    }
+    (void)sched_setaffinity(tid, sizeof(set), &set);
+}
+
 static void pin_tid_to_perf_cores(pid_t tid) {
     init_cpu_topology_once();
     if (g_topo_ncpu < 4) return;
+    if (g_topo_is_big_little) {
+        pin_tid_to_fast_cores(tid);
+        return;
+    }
     cpu_set_t set;
     CPU_ZERO(&set);
-    /* All cores EXCEPT the 2 Prime cores (order[0], order[1]). */
+    /* All cores EXCEPT the 2 Prime cores (order[0], order[1]) on all-big 2+6 SoCs. */
     for (int i = 2; i < g_topo_ncpu; i++) {
         CPU_SET(g_topo_order[i], &set);
     }
@@ -268,7 +326,11 @@ void bg3_pin_render_thread(void) {
     prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
     tls_is_critical_thread = 1;
     init_cpu_topology_once();
-    if (g_topo_ncpu >= 8) {
+    if (g_topo_is_big_little) {
+        /* Never pin the Vulkan RenderThread onto an in-order LITTLE core (Cortex-A510)!
+         * Allow it across all Prime+Big cores so it runs at full out-of-order IPC. */
+        pin_tid_to_fast_cores(0);
+    } else if (g_topo_ncpu >= 8) {
         /* Dedicated Perf core (cpu0 on 8 Elite) for main Vulkan submission thread. */
         pin_tid_to_cpu(0, g_topo_order[7]);
     }
@@ -285,6 +347,29 @@ static void pin_guest_thread_by_name(pthread_t pt, const char *nm) {
     if (tid < 0) return;
 #endif
     int is_self = pthread_equal(pt, pthread_self());
+
+    if (g_topo_is_big_little) {
+        /* Heterogeneous big.LITTLE SoC (SD 8 Gen 1/2/3, Dimensity, Exynos):
+         * Keep ALL frame-critical threads (GameThread, ServerWorker, WT/High/WT_*) on the
+         * Prime+Big cluster (never on Cortex-A510 LITTLE cores, which stall fork-join frame
+         * barriers by 3-4x!), and relegate background/low-priority threads to LITTLE cores. */
+        if (strncmp(nm, "ServerWorker", 12) == 0 ||
+            strcmp(nm, "GameThread") == 0 ||
+            strncmp(nm, "WT/High/WT_", 11) == 0) {
+            pin_tid_to_fast_cores(tid);
+            if (is_self) tls_is_critical_thread = 1;
+        } else if (strncmp(nm, "WorkerThreadSch", 15) == 0 ||
+                   strncmp(nm, "WT/Low/", 7) == 0 ||
+                   strncmp(nm, "TextureStreamer", 15) == 0 ||
+                   strncmp(nm, "GPUDevice", 9) == 0) {
+            pin_tid_to_little_cores(tid);
+            if (is_self) tls_is_critical_thread = 0;
+        } else {
+            /* Async I/O & LoadPsoCache use all cores for fast level loading. */
+            reset_tid_to_all_cpus(tid);
+        }
+        return;
+    }
 
     if (strncmp(nm, "ServerWorker", 12) == 0) {
         if (__atomic_exchange_n(&g_serverworker_pinned, 1, __ATOMIC_ACQ_REL) == 0) {
@@ -327,6 +412,17 @@ static void *guest_thread_entry(void *opaque) {
     free(l);
 
     prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+    init_cpu_topology_once();
+    if (g_topo_is_big_little) {
+        char comm[20] = {0};
+        prctl(PR_GET_NAME, comm, 0, 0, 0);
+        if (strcmp(comm, "GameThread") == 0 ||
+            strncmp(comm, "ServerWorker", 12) == 0 ||
+            strncmp(comm, "WT/High/", 8) == 0) {
+            pin_tid_to_fast_cores(0);
+            tls_is_critical_thread = 1;
+        }
+    }
     Bg3ThreadState *ts = bg3_thread_create_state(stksz);
     if (!ts) return NULL;
     uint64_t retval = bg3_call_guest(&ts->cpu, fn, arg, 0, 0, 0, 0, 0);
@@ -499,7 +595,8 @@ void bg3_smart_yield(void) {
     tls_last_tick = now;
     uint32_t s = ++tls_streak;
 
-    if (__builtin_expect(tls_is_critical_thread < 0, 0)) {
+    if (__builtin_expect(tls_is_critical_thread < 0 ||
+                         (tls_is_critical_thread == 0 && (++tls_name_recheck & 63u) == 0u), 0)) {
         char comm[20] = {0};
         prctl(PR_GET_NAME, comm, 0, 0, 0);
         if (strcmp(comm, "GameThread") == 0 ||
@@ -507,29 +604,30 @@ void bg3_smart_yield(void) {
             strncmp(comm, "WT/High/", 8) == 0 ||
             strcmp(comm, "ch.plum.bg3") == 0) {
             tls_is_critical_thread = 1;
-        } else {
+        } else if (comm[0] != '\0') {
             tls_is_critical_thread = 0;
         }
     }
 
     /* Progressive low-latency backoff (PR_SET_TIMERSLACK=1 gives ~12 us real wake!):
      * - Critical frame threads (GameThread / ServerWorker / RenderThread / WT/High):
-     *   short yield, then 10 us micro-nap, then 50 us cool idle.
+     *   fast userspace yield + sched_yield handoff before falling back to 10 us / 50 us nap,
+     *   avoiding 60-100 us hrtimer wake penalties on short Act 3 fork-join job barriers.
      * - Background threads (WorkerThreadScheduler / WT/Low): 150 us cool WFI idle. */
     if (tls_is_critical_thread) {
-        if (s <= 32) {
+        if (s <= 24) {
 #if defined(__aarch64__)
             __asm__ volatile("yield" ::: "memory");
 #endif
-        } else if (s <= 64) {
-            if ((s & 3u) == 0u) {
+        } else if (s <= 96) {
+            if ((s & 1u) == 0u) {
                 sched_yield();
             } else {
 #if defined(__aarch64__)
                 __asm__ volatile("yield" ::: "memory");
 #endif
             }
-        } else if (s <= 160) {
+        } else if (s <= 220) {
             struct timespec req = { 0, 10000 }; /* 10 us ultra-low-latency micro-nap */
             nanosleep(&req, NULL);
             tls_last_tick = bg3_read_ticks();

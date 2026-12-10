@@ -291,7 +291,7 @@ extern "C" void* bg3_vk_open_driver(void** outGipa, void** outGdpa) {
         }
         if (looksLikeTurnip) {
             /* Prevent Mesa Turnip barrier-cache hazard (VK_ERROR_DEVICE_LOST in Act 1 Nautiloid
-             * on Adreno 730/740) without overriding an explicit user/debug TU_DEBUG setting. */
+             * and Act 3 Lower City on Adreno 730) without overriding an explicit TU_DEBUG setting. */
             setenv("TU_DEBUG", "flushall", 0);
         }
         std::string loader;

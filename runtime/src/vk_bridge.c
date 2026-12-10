@@ -1185,6 +1185,8 @@ static inline int vk_cvrs_mode(void) {
 static inline int vk_fp16_mode(void) {
     if (g_fp16_mode < 0) {
         const char *e = getenv("BG3_FP16");
+        /* Default OFF: RelaxedPrecision FP16 on BG3 compute shaders overflows to NaN/black
+         * on Adreno 730/740 Turnip. Opt-in via BG3_FP16=1|2 only. */
         g_fp16_mode = (e && e[0]) ? atoi(e) : 0;
     }
     return g_fp16_mode;
@@ -1300,7 +1302,11 @@ static inline int vk_prof_enabled(void) {
 static inline int vk_half_fog_enabled(void) {
     if (g_half_fog < 0) {
         const char *e = getenv("BG3_HALF_FOG");
+#ifdef __ANDROID__
+        g_half_fog = (e && e[0]) ? atoi(e) : 1;
+#else
         g_half_fog = (e && e[0] == '1') ? 1 : 0;
+#endif
     }
     return g_half_fog;
 }
@@ -1318,7 +1324,13 @@ static inline int vk_no_zpre_enabled(void) {
 static inline int vk_vt_amort_enabled(void) {
     if (g_vt_amort < 0) {
         const char *e = getenv("BG3_VT_AMORT");
+#ifdef __ANDROID__
+        /* Default 1 on Android: amortize heavy Virtual Texturing feedback compute (tex>=200,
+         * 2.4-3.5 ms/frame in Act 3 Lower City) to every 3rd frame with zero visual loss. */
+        g_vt_amort = (e && e[0]) ? atoi(e) : 1;
+#else
         g_vt_amort = (e && e[0]) ? atoi(e) : 0;
+#endif
     }
     return g_vt_amort;
 }
@@ -1353,8 +1365,8 @@ static inline int vk_cp_in_list(uint32_t id, const uint32_t *lst, int cnt) {
 static inline int vk_vrs_mode(void) {
     if (g_vrs_mode < 0) {
         const char *e = getenv("BG3_VRS");
-        /* Default OFF: 4x4 VRS on R8_UNORM shadow mask & 2x2 on HDR/G-Buffer caused
-         * shadow-block jumping on foliage/castle walls and black hair. Opt-in via BG3_VRS=1|2. */
+        /* Default OFF: VK_KHR_fragment_shading_rate on Adreno 730 Turnip triggered DEVICE_LOST;
+         * opt-in via BG3_VRS=1|2 only. */
         g_vrs_mode = (e && e[0]) ? atoi(e) : 0;
     }
     return g_vrs_mode;
@@ -1363,8 +1375,8 @@ static inline int vk_vrs_mode(void) {
 static inline int vk_shad_mode(void) {
     if (g_shad_mode < 0) {
         const char *e = getenv("BG3_SHAD");
-        /* Default OFF: BG3 transitions shadow maps with oldLayout=UNDEFINED before BeginRenderPass,
-         * so skipping CLEAR+draw on odd frames causes 24 Hz distant shadow flicker on Adreno. */
+        /* Default OFF: use BG3's native ShadowQuality=2 (Low) for zero-flicker, zero-DEVICE_LOST
+         * shadow performance; opt-in temporal shadow amortization via BG3_SHAD=1|2. */
         g_shad_mode = (e && e[0]) ? atoi(e) : 0;
     }
     return g_shad_mode;
@@ -1391,8 +1403,10 @@ static inline int vk_ubwc_enabled(void) {
 }
 
 static inline int vk_hooks_active(void) {
+    /* Note: vk_ubwc_enabled() ONLY needs vkCreateImage + vkCreateRenderPass{,2} — NOT per-draw
+     * vkCmdDrawIndexed / vkCmdBeginRenderPass hooks (5,000+ calls/frame in Act 3!). */
     return vk_prof_enabled() || vk_vrs_mode() > 0 || vk_shad_mode() > 0 ||
-           vk_skip_vel_enabled() || vk_no_zpre_enabled() || vk_ubwc_enabled() ||
+           vk_skip_vel_enabled() || vk_no_zpre_enabled() ||
            vk_cvrs_mode() >= 3;
 }
 
@@ -2525,8 +2539,14 @@ static int32_t vk_prof_CreateRenderPass(SeCpu *c, void *ctx) {
             ci->pAttachments[0].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
             VkAttachmentDescription att = ci->pAttachments[0];
             att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            if (g_has_store_op_none) {
+                /* Zero DDR writeback on skipped shadow frames while preserving existing depth! */
+                att.storeOp = (VkAttachmentStoreOp)1000301000;
+            }
             if (att.initialLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
-                att.initialLayout = att.finalLayout;
+                att.initialLayout = (att.finalLayout != VK_IMAGE_LAYOUT_UNDEFINED)
+                                        ? att.finalLayout
+                                        : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             }
             VkRenderPassCreateInfo lci = *ci;
             lci.pAttachments = &att;
@@ -2591,8 +2611,13 @@ static int32_t vk_prof_CreateRenderPass2(SeCpu *c, void *ctx) {
             ci->pAttachments[0].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
             VkAttachmentDescription2 att = ci->pAttachments[0];
             att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            if (g_has_store_op_none) {
+                att.storeOp = (VkAttachmentStoreOp)1000301000;
+            }
             if (att.initialLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
-                att.initialLayout = att.finalLayout;
+                att.initialLayout = (att.finalLayout != VK_IMAGE_LAYOUT_UNDEFINED)
+                                        ? att.finalLayout
+                                        : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             }
             VkRenderPassCreateInfo2 lci = *ci;
             lci.pAttachments = &att;
@@ -2857,12 +2882,13 @@ static void vk_opt_apply_rp_policies(VkCommandBuffer cb, const VkRenderPassBegin
     }
 
     /* 3. Selective Hardware VRS:
-     * mode=1 (DEFAULT): NEVER apply VRS to G-Buffer/Decals (att_cnt>=4) so dithered hair,
-     * eyelashes, and character faces stay strictly 1x1 native resolution! Only accelerate smooth
-     * full-screen passes (Sky 4x4, Shadow/AO Mask 4x4, Velocity 2x2, HDR Transparents/Bloom 2x2).
-     * mode>=2: opt-in legacy aggressive G-Buffer VRS. */
+     * mode=1 (DEFAULT): NEVER apply VRS to G-Buffer/Decals (att_cnt>=4) and NEVER to R8_UNORM
+     * shadow mask so character faces, dithered hair, and castle-wall shadow edges stay strictly
+     * 1x1 native resolution! Only accelerate smooth passes (Sky 2x2, Velocity 2x2, HDR
+     * Transparents/Particles/Bloom 2x2) at 720p FSR2 (w>=640) and up.
+     * mode>=2: opt-in aggressive G-Buffer / R8 shadow-mask VRS. */
     int vrs = vk_vrs_mode();
-    if (vrs > 0 && g_vrs_cmd && w >= 1280 && h >= 720) {
+    if (vrs > 0 && g_vrs_cmd && w >= 640 && h >= 360) {
         uint32_t vw = (vrs >= 4) ? 4 : 2;
         uint32_t vh = (vrs >= 2) ? 2 : 1;
         uint32_t fx_w = (vrs == 3) ? 4 : 2;
@@ -2871,16 +2897,16 @@ static void vk_opt_apply_rp_policies(VkCommandBuffer cb, const VkRenderPassBegin
             out_vrs->width = (att_cnt == 5) ? fx_w : vw;
             out_vrs->height = (att_cnt == 5) ? fx_h : vh;
         } else if (att_cnt == 2 && f0 == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && df == VK_FORMAT_D24_UNORM_S8_UINT) {
-            /* Smooth sky/atmosphere pass: safe at 4x4 with zero visible blockiness */
-            out_vrs->width = 4; out_vrs->height = 4;
+            /* Smooth sky/atmosphere pass */
+            out_vrs->width = (vrs >= 2) ? 4 : 2; out_vrs->height = (vrs >= 2) ? 4 : 2;
         } else if (att_cnt == 2 && f0 == VK_FORMAT_R16G16_SFLOAT && df == VK_FORMAT_D24_UNORM_S8_UINT) {
-            /* Velocity pass */
+            /* Velocity pass (2.9 ms in Act 3 Lower City!) */
             out_vrs->width = 2; out_vrs->height = 2;
         } else if (f0 == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
-            /* Transparents / particles / HDR post passes (2x2 keeps fire/speculars crisp, never touches hair/faces) */
+            /* Transparents / particles / HDR post passes (1.8 ms in Act 3, never touches hair/faces) */
             out_vrs->width = fx_w; out_vrs->height = fx_h;
-        } else if (att_cnt == 1 && f0 == VK_FORMAT_R8_UNORM) {
-            /* Smooth screen-space shadow/AO mask: safe at 4x4 */
+        } else if (vrs >= 2 && att_cnt == 1 && f0 == VK_FORMAT_R8_UNORM) {
+            /* Opt-in only: 4x4 on R8 shadow mask caused shadow-block jumping at 720p/1080p */
             out_vrs->width = 4; out_vrs->height = 4;
         }
     }
@@ -3113,11 +3139,13 @@ static void vk_fast_CmdDispatch(VkCommandBuffer cb, uint32_t gx, uint32_t gy, ui
     ProfCBInfo *cbi = prof_find_cb_fast((uint64_t)(uintptr_t)cb, 0);
     uint64_t fidx = __atomic_load_n(&g_frame_idx, __ATOMIC_RELAXED);
     if (fidx >= 12) {
-        if (__builtin_expect(vk_half_fog_enabled(), 0) && ((gx == 20 && gy == 12 && gz == 32) || (gx == 7 && gy == 4 && gz == 12))) {
+        if (__builtin_expect(vk_half_fog_enabled(), 0) &&
+            ((gz == 32 && gx >= 6 && gx <= 24 && gy >= 4 && gy <= 16) ||
+             (gz == 12 && gx >= 2 && gx <= 8 && gy >= 2 && gy <= 6))) {
             if ((fidx & 1ULL) != 0) return;
         }
         int vt_m = vk_vt_amort_enabled();
-        if (__builtin_expect(vt_m > 0 && cbi && cbi->is_vt_cpipe && gx >= 80 && gy >= 45 && gz == 1, 0)) {
+        if (__builtin_expect(vt_m > 0 && cbi && cbi->is_vt_cpipe && gx >= 32 && gy >= 18 && gz == 1, 0)) {
             uint64_t vt_per = (vt_m >= 2) ? (uint64_t)vt_m : 3ULL;
             if ((fidx % vt_per) != 0) return;
         }
@@ -3306,13 +3334,176 @@ static int32_t vk_prof_CmdDrawIndexedIndirect_tramp(SeCpu *c) {
     return sysv_ret_void(c);
 }
 
+/* Shadow-map VkImage layout tracker for flicker-free shadow amortization:
+ * BG3 transitions shadow maps with oldLayout=UNDEFINED before BeginRenderPass, which tells
+ * Adreno/Turnip UBWC to discard previous shadow depth data. Tracking each shadow image's last
+ * layout and replacing UNDEFINED -> last_layout preserves shadow depth cleanly across skipped
+ * frames with ZERO flicker! */
+#define SHAD_IMG_SLOTS 256u
+#define SHAD_IMG_MASK  (SHAD_IMG_SLOTS - 1u)
+typedef struct ShadImgEntry {
+    uint64_t img;
+    uint32_t last_layout;
+} ShadImgEntry;
+static ShadImgEntry g_shad_imgs[SHAD_IMG_SLOTS];
+static uint32_t g_shad_bar_rewrites = 0;
+
+static void shad_img_track(uint64_t img) {
+    if (!img) return;
+    uint32_t idx = (uint32_t)((img ^ (img >> 33)) * 0xff51afd7ed558ccdULL >> 56) & SHAD_IMG_MASK;
+    for (uint32_t i = 0; i < 32; i++) {
+        ShadImgEntry *e = &g_shad_imgs[(idx + i) & SHAD_IMG_MASK];
+        uint64_t cur = __atomic_load_n(&e->img, __ATOMIC_ACQUIRE);
+        if (cur == img) {
+            __atomic_store_n(&e->last_layout, (uint32_t)VK_IMAGE_LAYOUT_UNDEFINED, __ATOMIC_RELEASE);
+            return;
+        }
+        if (cur == 0) {
+            uint64_t expected = 0;
+            if (__atomic_compare_exchange_n(&e->img, &expected, img, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                __atomic_store_n(&e->last_layout, (uint32_t)VK_IMAGE_LAYOUT_UNDEFINED, __ATOMIC_RELEASE);
+                return;
+            }
+            if (expected == img) {
+                __atomic_store_n(&e->last_layout, (uint32_t)VK_IMAGE_LAYOUT_UNDEFINED, __ATOMIC_RELEASE);
+                return;
+            }
+        }
+    }
+}
+
+static inline ShadImgEntry *shad_img_find(uint64_t img) {
+    if (!img) return NULL;
+    uint32_t idx = (uint32_t)((img ^ (img >> 33)) * 0xff51afd7ed558ccdULL >> 56) & SHAD_IMG_MASK;
+    for (uint32_t i = 0; i < 32; i++) {
+        ShadImgEntry *e = &g_shad_imgs[(idx + i) & SHAD_IMG_MASK];
+        uint64_t cur = __atomic_load_n(&e->img, __ATOMIC_ACQUIRE);
+        if (cur == img) return e;
+        if (cur == 0) return NULL;
+    }
+    return NULL;
+}
+
+static inline VkImageLayout shad_img_rewrite_layout(uint64_t img, VkImageLayout old_l, VkImageLayout new_l, int *did_rewrite) {
+    ShadImgEntry *e = shad_img_find(img);
+    if (!e) return old_l;
+    VkImageLayout prev = (VkImageLayout)__atomic_load_n(&e->last_layout, __ATOMIC_ACQUIRE);
+    VkImageLayout out_old = old_l;
+    if (old_l == VK_IMAGE_LAYOUT_UNDEFINED && prev != VK_IMAGE_LAYOUT_UNDEFINED) {
+        out_old = prev;
+        *did_rewrite = 1;
+        uint32_t n = __atomic_add_fetch(&g_shad_bar_rewrites, 1, __ATOMIC_RELAXED);
+        if (n <= 4) {
+            LOGI("VKOPT SHAD_BAR #%u: preserved shadow img=0x%llx oldLayout UNDEFINED -> %d (new=%d)",
+                 n, (unsigned long long)img, (int)out_old, (int)new_l);
+        }
+    }
+    if (new_l != VK_IMAGE_LAYOUT_UNDEFINED) {
+        __atomic_store_n(&e->last_layout, (uint32_t)new_l, __ATOMIC_RELEASE);
+    }
+    return out_old;
+}
+
 static int32_t vk_prof_CmdPipelineBarrier(SeCpu *c, void *ctx) {
-    if (__atomic_load_n(&g_prof_state, __ATOMIC_ACQUIRE) == 1) {
+    if (__builtin_expect(__atomic_load_n(&g_prof_state, __ATOMIC_ACQUIRE) == 1, 0)) {
         __atomic_fetch_add(&g_pf_bar, 1, __ATOMIC_RELAXED);
     }
-    return sysv_ret(c, ((VkFn10)ctx)(SYSV_ARG0(c), SYSV_ARG1(c), SYSV_ARG2(c), SYSV_ARG3(c), SYSV_ARG4(c),
-                                     SYSV_ARG5(c), sysv_stack_arg(c, 0), sysv_stack_arg(c, 1),
-                                     sysv_stack_arg(c, 2), sysv_stack_arg(c, 3)));
+    uint32_t img_cnt = (uint32_t)sysv_stack_arg(c, 2);
+    const VkImageMemoryBarrier *img_bars = (const VkImageMemoryBarrier *)(uintptr_t)sysv_stack_arg(c, 3);
+    VkImageMemoryBarrier mod_stack[16];
+    VkImageMemoryBarrier *mod_heap = NULL;
+    const VkImageMemoryBarrier *use_bars = img_bars;
+    if (vk_shad_mode() > 0 && img_cnt > 0 && img_bars) {
+        int any = 0;
+        for (uint32_t i = 0; i < img_cnt; i++) {
+            int rw = 0;
+            VkImageLayout nl = shad_img_rewrite_layout((uint64_t)(uintptr_t)img_bars[i].image,
+                                                       img_bars[i].oldLayout, img_bars[i].newLayout, &rw);
+            if (rw) {
+                if (!any) {
+                    if (img_cnt <= 16) {
+                        memcpy(mod_stack, img_bars, sizeof(VkImageMemoryBarrier) * img_cnt);
+                        use_bars = mod_stack;
+                    } else {
+                        mod_heap = (VkImageMemoryBarrier *)malloc(sizeof(VkImageMemoryBarrier) * img_cnt);
+                        if (mod_heap) {
+                            memcpy(mod_heap, img_bars, sizeof(VkImageMemoryBarrier) * img_cnt);
+                            use_bars = mod_heap;
+                        }
+                    }
+                    any = 1;
+                }
+                if (use_bars != img_bars) {
+                    ((VkImageMemoryBarrier *)use_bars)[i].oldLayout = nl;
+                }
+            }
+        }
+    }
+    uint64_t r = ((VkFn10)ctx)(SYSV_ARG0(c), SYSV_ARG1(c), SYSV_ARG2(c), SYSV_ARG3(c), SYSV_ARG4(c),
+                               SYSV_ARG5(c), sysv_stack_arg(c, 0), sysv_stack_arg(c, 1),
+                               (uint64_t)img_cnt, (uint64_t)(uintptr_t)use_bars);
+    free(mod_heap);
+    return sysv_ret(c, r);
+}
+
+static void vk_fast_CmdPipelineBarrier2_impl(PFN_vkCmdPipelineBarrier2 fn,
+                                             VkCommandBuffer cb, const VkDependencyInfo *di) {
+    if (!di || di->imageMemoryBarrierCount == 0 || !di->pImageMemoryBarriers || vk_shad_mode() <= 0) {
+        fn(cb, di);
+        return;
+    }
+    uint32_t cnt = di->imageMemoryBarrierCount;
+    const VkImageMemoryBarrier2 *src = di->pImageMemoryBarriers;
+    VkImageMemoryBarrier2 mod_stack[16];
+    VkImageMemoryBarrier2 *mod_heap = NULL;
+    VkImageMemoryBarrier2 *dst = NULL;
+    for (uint32_t i = 0; i < cnt; i++) {
+        int rw = 0;
+        VkImageLayout nl = shad_img_rewrite_layout((uint64_t)(uintptr_t)src[i].image,
+                                                   src[i].oldLayout, src[i].newLayout, &rw);
+        if (rw) {
+            if (!dst) {
+                if (cnt <= 16) {
+                    memcpy(mod_stack, src, sizeof(VkImageMemoryBarrier2) * cnt);
+                    dst = mod_stack;
+                } else {
+                    mod_heap = (VkImageMemoryBarrier2 *)malloc(sizeof(VkImageMemoryBarrier2) * cnt);
+                    if (mod_heap) {
+                        memcpy(mod_heap, src, sizeof(VkImageMemoryBarrier2) * cnt);
+                        dst = mod_heap;
+                    }
+                }
+            }
+            if (dst) dst[i].oldLayout = nl;
+        }
+    }
+    if (dst) {
+        VkDependencyInfo di_mod = *di;
+        di_mod.pImageMemoryBarriers = dst;
+        fn(cb, &di_mod);
+        free(mod_heap);
+    } else {
+        fn(cb, di);
+    }
+}
+
+static PFN_vkCmdPipelineBarrier2 g_vkopt_CmdPipelineBarrier2 = NULL;
+static PFN_vkCmdPipelineBarrier2 g_vkopt_CmdPipelineBarrier2KHR = NULL;
+static void vk_fast_CmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *di) {
+    vk_fast_CmdPipelineBarrier2_impl(g_vkopt_CmdPipelineBarrier2, cb, di);
+}
+static void vk_fast_CmdPipelineBarrier2KHR(VkCommandBuffer cb, const VkDependencyInfo *di) {
+    vk_fast_CmdPipelineBarrier2_impl(g_vkopt_CmdPipelineBarrier2KHR, cb, di);
+}
+static int32_t vk_opt_CmdPipelineBarrier2_tramp(SeCpu *c) {
+    vk_fast_CmdPipelineBarrier2((VkCommandBuffer)(uintptr_t)SYSV_ARG0(c),
+                                (const VkDependencyInfo *)(uintptr_t)SYSV_ARG1(c));
+    return sysv_ret_void(c);
+}
+static int32_t vk_opt_CmdPipelineBarrier2KHR_tramp(SeCpu *c) {
+    vk_fast_CmdPipelineBarrier2KHR((VkCommandBuffer)(uintptr_t)SYSV_ARG0(c),
+                                   (const VkDependencyInfo *)(uintptr_t)SYSV_ARG1(c));
+    return sysv_ret_void(c);
 }
 
 static int32_t vk_custom_EnumerateDeviceExtensionProperties(SeCpu *c, void *ctx) {
@@ -3639,6 +3830,7 @@ static int32_t vk_custom_CreateDevice(SeCpu *c, void *ctx) {
             LOGI("VKOPT CVRS3: bufferDeviceAddress unsupported; falling back to mode=2");
         }
     }
+    VkPhysicalDeviceHostQueryResetFeatures hqr_feat;
     if (vk_prof_enabled() && sup) {
         const char *interesting[] = {
             "VK_KHR_shader_float16_int8", "VK_EXT_subgroup_size_control",
@@ -3647,12 +3839,26 @@ static int32_t vk_custom_CreateDevice(SeCpu *c, void *ctx) {
             "VK_QCOM_render_pass_shader_resolve", "VK_QCOM_tile_properties",
             "VK_EXT_host_query_reset", NULL
         };
+        int has_hqr = 0;
         for (int k = 0; interesting[k]; k++) {
             int has = 0;
             for (uint32_t j = 0; j < sup_n; j++) {
                 if (strcmp(sup[j].extensionName, interesting[k]) == 0) { has = 1; break; }
             }
+            if (strcmp(interesting[k], "VK_EXT_host_query_reset") == 0) has_hqr = has;
             LOGI("VKPROF gpu_ext %s = %d", interesting[k], has);
+        }
+        if (has_hqr && ec < 128) {
+            int already_hqr = 0;
+            for (uint32_t j = 0; j < ec; j++) {
+                if (strcmp(exts[j], "VK_EXT_host_query_reset") == 0) { already_hqr = 1; break; }
+            }
+            if (!already_hqr) exts[ec++] = "VK_EXT_host_query_reset";
+            memset(&hqr_feat, 0, sizeof(hqr_feat));
+            hqr_feat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES;
+            hqr_feat.pNext = (void *)ci.pNext;
+            hqr_feat.hostQueryReset = VK_TRUE;
+            ci.pNext = &hqr_feat;
         }
     }
     free(sup);
@@ -3753,6 +3959,9 @@ static int32_t vk_custom_CreateDevice(SeCpu *c, void *ctx) {
             PFN_vkCreateQueryPool cqp = (PFN_vkCreateQueryPool)g_vk_gdpa(*out_dev, "vkCreateQueryPool");
             g_prof_cmd_ts = (PFN_vkCmdWriteTimestamp)g_vk_gdpa(*out_dev, "vkCmdWriteTimestamp");
             g_prof_reset_qp = (PFN_vkResetQueryPool)g_vk_gdpa(*out_dev, "vkResetQueryPool");
+            if (!g_prof_reset_qp) {
+                g_prof_reset_qp = (PFN_vkResetQueryPool)g_vk_gdpa(*out_dev, "vkResetQueryPoolEXT");
+            }
             g_prof_get_qpr = (PFN_vkGetQueryPoolResults)g_vk_gdpa(*out_dev, "vkGetQueryPoolResults");
             if (cqp && g_prof_cmd_ts && g_prof_reset_qp && g_prof_get_qpr) {
                 VkQueryPoolCreateInfo qci;
@@ -4134,9 +4343,10 @@ static void vk_get_vram_caps(VkDeviceSize *out_heap, VkDeviceSize *out_budget) {
     uint64_t heap_mb = 6144ULL;
     uint64_t budg_mb = 5120ULL;
     if (bg3_is_low_ram()) {
-        /* 8 GB Android device profile: cap unified VRAM so BG3's VMA & VT streamer stay inside lmkd limits. */
-        heap_mb = 2048ULL;
-        budg_mb = 1536ULL;
+        /* 8 GB Android device profile: cap unified VRAM so BG3's VMA & VT streamer stay safely
+         * inside Android lmkd limits even in Act 3 Lower City (avoiding >2.2 GB GL mtrack bloat). */
+        heap_mb = 1792ULL;
+        budg_mb = 1280ULL;
     } else if (phys_mb <= 13500ULL) {
         /* 12 GB Android device profile. */
         heap_mb = 4096ULL;
@@ -4200,7 +4410,7 @@ static int32_t vk_custom_GetPhysicalDeviceMemoryProperties2(SeCpu *c, void *ctx)
         uint64_t avail_mb = low_ram ? vk_read_mem_available_mb() : 4096ULL;
         if (low_ram && avail_mb < 1536ULL) {
             /* Dynamically tighten reported budget as system MemAvailable drops so BG3 evicts VT/assets cleanly. */
-            uint64_t dyn_mb = (avail_mb > 768ULL) ? (900ULL + ((avail_mb - 768ULL) * 636ULL) / 768ULL) : 900ULL;
+            uint64_t dyn_mb = (avail_mb > 768ULL) ? (680ULL + ((avail_mb - 768ULL) * 600ULL) / 768ULL) : 680ULL;
             VkDeviceSize dyn_b = (VkDeviceSize)dyn_mb * 1024ULL * 1024ULL;
             if (dyn_b < max_budget) max_budget = dyn_b;
         }
@@ -4209,8 +4419,8 @@ static int32_t vk_custom_GetPhysicalDeviceMemoryProperties2(SeCpu *c, void *ctx)
                 VkPhysicalDeviceMemoryBudgetPropertiesEXT *b = (VkPhysicalDeviceMemoryBudgetPropertiesEXT *)s;
                 for (uint32_t i = 0; i < VK_MAX_MEMORY_HEAPS; i++) {
                     if (b->heapBudget[i] > max_budget) b->heapBudget[i] = max_budget;
-                    if (low_ram && avail_mb < 1024ULL && b->heapBudget[i] > 0) {
-                        VkDeviceSize pressure_usage = (b->heapBudget[i] * 92ULL) / 100ULL;
+                    if (low_ram && avail_mb < 1150ULL && b->heapBudget[i] > 0) {
+                        VkDeviceSize pressure_usage = (b->heapBudget[i] * 94ULL) / 100ULL;
                         if (b->heapUsage[i] < pressure_usage) b->heapUsage[i] = pressure_usage;
                     }
                 }
@@ -4241,6 +4451,13 @@ static int32_t vk_custom_CreateImage(SeCpu *c, void *ctx) {
              in->extent.width, in->extent.height, (int)in->format, in->usage, mod.usage);
     }
     VkResult r = fn(dev, use_ci, alloc, out_img);
+    if (r == VK_SUCCESS && vk_shad_mode() > 0 && *out_img &&
+        (in->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
+        (in->format == VK_FORMAT_D16_UNORM || in->format == VK_FORMAT_D32_SFLOAT) &&
+        in->extent.width == in->extent.height &&
+        in->extent.width >= 64 && in->extent.width <= 2048) {
+        shad_img_track((uint64_t)(uintptr_t)*out_img);
+    }
     if (r < 0) {
         LOGW("vkCreateImage(%ux%u fmt=%d usage=0x%x flags=0x%x) -> %d",
              in->extent.width, in->extent.height, (int)in->format, in->usage, in->flags, (int)r);
@@ -4485,8 +4702,15 @@ static int32_t vk_custom_QueuePresentKHR(SeCpu *c, void *ctx) {
             win_frames = 0;
         }
     }
-    if (bg3_is_low_ram() && (frames % 180ULL) == 0ULL) {
-        bg3_reclaim_memory(0);
+    if (bg3_is_low_ram()) {
+        if ((frames % 180ULL) == 0ULL) {
+            bg3_reclaim_memory(0);
+        } else if ((frames % 30ULL) == 0ULL) {
+            uint64_t avail_mb = vk_read_mem_available_mb();
+            if (avail_mb > 0 && avail_mb < 750ULL) {
+                bg3_reclaim_memory(1);
+            }
+        }
     }
     if (frames <= 5) {
         LOGI("vkQueuePresentKHR frame=%llu res=%d", (unsigned long long)frames, (int)r);
@@ -4575,11 +4799,11 @@ static uint64_t wrap_vk_symbol(const char *name, void *host_fn) {
         g_vkd_vkCmdBindPipeline = (VkFn3)host_fn;
         va = bg3_register_fast_trampoline(tname, vk_opt_CmdBindPipeline_tramp, (const void *)vk_fast_CmdBindPipeline);
         w64_jit_register_fast_sysv(va, (const void *)vk_fast_CmdBindPipeline);
-    } else if (vk_hooks_active() && strcmp(name, "vkAllocateCommandBuffers") == 0) {
+    } else if ((vk_hooks_active() || vk_vt_amort_enabled() || vk_cp_opt_active()) && strcmp(name, "vkAllocateCommandBuffers") == 0) {
         va = bg3_register_trampoline_ctx(tname, vk_prof_AllocateCommandBuffers, host_fn);
-    } else if (vk_hooks_active() && strcmp(name, "vkCreateRenderPass") == 0) {
+    } else if ((vk_hooks_active() || vk_ubwc_enabled()) && strcmp(name, "vkCreateRenderPass") == 0) {
         va = bg3_register_trampoline_ctx(tname, vk_prof_CreateRenderPass, host_fn);
-    } else if (vk_hooks_active() && (strcmp(name, "vkCreateRenderPass2") == 0 || strcmp(name, "vkCreateRenderPass2KHR") == 0)) {
+    } else if ((vk_hooks_active() || vk_ubwc_enabled()) && (strcmp(name, "vkCreateRenderPass2") == 0 || strcmp(name, "vkCreateRenderPass2KHR") == 0)) {
         va = bg3_register_trampoline_ctx(tname, vk_prof_CreateRenderPass2, host_fn);
     } else if (vk_hooks_active() && strcmp(name, "vkCreateFramebuffer") == 0) {
         va = bg3_register_trampoline_ctx(tname, vk_prof_CreateFramebuffer, host_fn);
@@ -4635,8 +4859,16 @@ static uint64_t wrap_vk_symbol(const char *name, void *host_fn) {
         g_vkd_vkCmdDrawIndexedIndirect = (VkFn5)host_fn;
         va = bg3_register_fast_trampoline(tname, vk_prof_CmdDrawIndexedIndirect_tramp, (const void *)vk_fast_CmdDrawIndexedIndirect);
         w64_jit_register_fast_sysv(va, (const void *)vk_fast_CmdDrawIndexedIndirect);
-    } else if (vk_prof_enabled() && strcmp(name, "vkCmdPipelineBarrier") == 0) {
+    } else if ((vk_prof_enabled() || vk_shad_mode() > 0) && strcmp(name, "vkCmdPipelineBarrier") == 0) {
         va = bg3_register_trampoline_ctx(tname, vk_prof_CmdPipelineBarrier, host_fn);
+    } else if (vk_shad_mode() > 0 && strcmp(name, "vkCmdPipelineBarrier2") == 0) {
+        g_vkopt_CmdPipelineBarrier2 = (PFN_vkCmdPipelineBarrier2)host_fn;
+        va = bg3_register_fast_trampoline(tname, vk_opt_CmdPipelineBarrier2_tramp, (const void *)vk_fast_CmdPipelineBarrier2);
+        w64_jit_register_fast_sysv(va, (const void *)vk_fast_CmdPipelineBarrier2);
+    } else if (vk_shad_mode() > 0 && strcmp(name, "vkCmdPipelineBarrier2KHR") == 0) {
+        g_vkopt_CmdPipelineBarrier2KHR = (PFN_vkCmdPipelineBarrier2)host_fn;
+        va = bg3_register_fast_trampoline(tname, vk_opt_CmdPipelineBarrier2KHR_tramp, (const void *)vk_fast_CmdPipelineBarrier2KHR);
+        w64_jit_register_fast_sysv(va, (const void *)vk_fast_CmdPipelineBarrier2KHR);
     } else TRY_REG_VK_DIR(1, vkEndCommandBuffer)
     TRY_REG_VK_DIR(1, vkCmdEndRenderPass)
     TRY_REG_VK_DIR(1, vkCmdEndRendering)
