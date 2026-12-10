@@ -268,6 +268,11 @@ uint64_t bg3_pulse_dlsym(const char *name);
 
 /* Android platform hooks (no-op on headless Linux host). */
 void *bg3_android_get_window(void);
+void *bg3_android_acquire_window_wait(uint64_t *out_gen);
+int bg3_android_wsi_enter(uint64_t *out_gen);
+void bg3_android_wsi_leave(void);
+int bg3_android_is_surface_paused(void);
+uint64_t bg3_android_surface_gen(void);
 void bg3_android_get_surface_size(int *w, int *h);
 void bg3_android_audio_init(int sample_rate, int channels);
 void bg3_android_audio_write(const float *interleaved, int frames);

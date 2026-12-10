@@ -9,6 +9,11 @@
 
 /* Headless Linux host platform stubs (Android replaces these in android_main.c). */
 void *bg3_android_get_window(void) { return NULL; }
+void *bg3_android_acquire_window_wait(uint64_t *out_gen) { if (out_gen) *out_gen = 0; return NULL; }
+int bg3_android_wsi_enter(uint64_t *out_gen) { if (out_gen) *out_gen = 0; return 0; }
+void bg3_android_wsi_leave(void) {}
+int bg3_android_is_surface_paused(void) { return 0; }
+uint64_t bg3_android_surface_gen(void) { return 0; }
 void bg3_android_get_surface_size(int *w, int *h) { if (w) *w = 1280; if (h) *h = 720; }
 void bg3_android_audio_init(int sample_rate, int channels) {
     fprintf(stderr, "[host] audio_init rate=%d ch=%d\n", sample_rate, channels);

@@ -2,6 +2,14 @@
 
 All notable changes to **Baldur's Gate 3 for Android (Clean-Room Lazy JIT & Self-Build AOT)** will be documented in this file.
 
+## [0.2.16] - 2026-12-10
+
+### Fixed (Handheld Sleep / Suspend & Resume Support — Issue #4)
+- **Clean Vulkan Surface Pause & Resume Across Android Sleep / Background (`android_main.c`, `vk_bridge.c`, `Bg3Activity.java`, `AndroidManifest.xml`):**
+  - Previously, putting the handheld to sleep triggered `surfaceDestroyed()` (`g_window = NULL`), causing BG3's native Vulkan surface-recreation path (`vkCreateXlibSurfaceKHR`) to immediately fail while asleep and crash inside `libvulkan.so` back to the launcher.
+  - `nativeSurfaceDestroyed()` now cleanly pauses AAudio (`AAudioStream_requestPause`, with automatic reopen on route disconnect upon wake), drains any in-flight `vkAcquireNextImageKHR` / `vkQueuePresentKHR` calls before SurfaceFlinger tears down the `ANativeWindow`, and puts the render thread to sleep on a condition variable (0% CPU / 0% GPU while suspended).
+  - On wakeup (`surfaceCreated()`), `vkCreateXlibSurfaceKHR` receives the brand-new `ANativeWindow` generation and BG3 seamlessly rebuilds its Android Vulkan surface and swapchain without closing or losing progress.
+
 ## [0.2.15] - 2026-12-10
 
 ### Fixed (First-Battle Mouse/Cursor Compositing Crash — Issue #3)

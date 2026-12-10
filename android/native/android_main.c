@@ -38,6 +38,11 @@ static ANativeWindow *g_window = NULL;
 static int g_surf_w = 1280;
 static int g_surf_h = 720;
 static pthread_mutex_t g_win_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_win_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_wsi_done_cond = PTHREAD_COND_INITIALIZER;
+static int g_surface_paused = 0;
+static uint64_t g_surface_gen = 0;
+static int g_in_vk_wsi = 0;
 static int g_game_running = 0;
 static char g_crash_log_path[640] = "";
 static char g_runtime_log_path[640] = "";
@@ -53,6 +58,76 @@ void *bg3_android_get_window(void) {
     void *w = g_window;
     pthread_mutex_unlock(&g_win_lock);
     return w;
+}
+
+void *bg3_android_acquire_window_wait(uint64_t *out_gen) {
+    pthread_mutex_lock(&g_win_lock);
+    int logged = 0;
+    while ((!g_window || g_surface_paused) && !g_bg3_should_quit) {
+        if (!logged) {
+            logged = 1;
+            LOGI("Waiting for Android surface resume (sleep/background)...");
+        }
+        pthread_cond_wait(&g_win_cond, &g_win_lock);
+    }
+    ANativeWindow *w = NULL;
+    if (!g_bg3_should_quit && g_window) {
+        ANativeWindow_acquire(g_window);
+        w = g_window;
+        if (out_gen) *out_gen = g_surface_gen;
+    } else if (out_gen) {
+        *out_gen = g_surface_gen;
+    }
+    if (logged && w) {
+        LOGI("Android surface resumed (win=%p gen=%llu)", (void *)w, (unsigned long long)g_surface_gen);
+    }
+    pthread_mutex_unlock(&g_win_lock);
+    return (void *)w;
+}
+
+int bg3_android_wsi_enter(uint64_t *out_gen) {
+    pthread_mutex_lock(&g_win_lock);
+    int logged = 0;
+    while ((!g_window || g_surface_paused) && !g_bg3_should_quit) {
+        if (!logged) {
+            logged = 1;
+            LOGI("Render thread paused for Android sleep/background...");
+        }
+        pthread_cond_wait(&g_win_cond, &g_win_lock);
+    }
+    if (g_bg3_should_quit || !g_window) {
+        if (out_gen) *out_gen = g_surface_gen;
+        pthread_mutex_unlock(&g_win_lock);
+        return -1;
+    }
+    g_in_vk_wsi++;
+    if (out_gen) *out_gen = g_surface_gen;
+    if (logged) {
+        LOGI("Render thread resumed from sleep (gen=%llu)", (unsigned long long)g_surface_gen);
+    }
+    pthread_mutex_unlock(&g_win_lock);
+    return 0;
+}
+
+void bg3_android_wsi_leave(void) {
+    pthread_mutex_lock(&g_win_lock);
+    if (g_in_vk_wsi > 0) g_in_vk_wsi--;
+    if (g_in_vk_wsi == 0) pthread_cond_broadcast(&g_wsi_done_cond);
+    pthread_mutex_unlock(&g_win_lock);
+}
+
+int bg3_android_is_surface_paused(void) {
+    pthread_mutex_lock(&g_win_lock);
+    int p = g_surface_paused || !g_window;
+    pthread_mutex_unlock(&g_win_lock);
+    return p;
+}
+
+uint64_t bg3_android_surface_gen(void) {
+    pthread_mutex_lock(&g_win_lock);
+    uint64_t g = g_surface_gen;
+    pthread_mutex_unlock(&g_win_lock);
+    return g;
 }
 
 void bg3_android_get_surface_size(int *w, int *h) {
@@ -73,6 +148,8 @@ static float g_audio_ring[AUDIO_RING_FRAMES * 2];
 static atomic_uint g_ring_w = 0;
 static atomic_uint g_ring_r = 0;
 static atomic_int g_audio_primed = 0;
+static atomic_int g_audio_paused = 0;
+static int g_audio_sample_rate = 48000;
 static uint32_t g_audio_target_frames = 4096;
 static AAudioStream *g_audio_stream = NULL;
 static pthread_mutex_t g_audio_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -88,6 +165,10 @@ static aaudio_data_callback_result_t aaudio_cb(AAudioStream *stream, void *userd
     }
 
     float *out = (float *)audioData;
+    if (atomic_load_explicit(&g_audio_paused, memory_order_acquire)) {
+        memset(out, 0, (size_t)numFrames * 2 * sizeof(float));
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
     uint32_t w = atomic_load_explicit(&g_ring_w, memory_order_acquire);
     uint32_t r = atomic_load_explicit(&g_ring_r, memory_order_relaxed);
     uint32_t avail = w - r;
@@ -117,23 +198,15 @@ static aaudio_data_callback_result_t aaudio_cb(AAudioStream *stream, void *userd
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
-void bg3_android_audio_init(int sample_rate, int channels) {
-    (void)channels;
-    pthread_mutex_lock(&g_audio_lock);
-    if (g_audio_stream) {
-        pthread_mutex_unlock(&g_audio_lock);
-        return;
-    }
+static void bg3_android_audio_open_locked(int sample_rate) {
     if (sample_rate <= 0) sample_rate = 48000;
+    g_audio_sample_rate = sample_rate;
     atomic_store(&g_ring_w, 0);
     atomic_store(&g_ring_r, 0);
     atomic_store(&g_audio_primed, 0);
 
     AAudioStreamBuilder *b = NULL;
-    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK || !b) {
-        pthread_mutex_unlock(&g_audio_lock);
-        return;
-    }
+    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK || !b) return;
     AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setSampleRate(b, sample_rate);
     AAudioStreamBuilder_setChannelCount(b, 2);
@@ -148,7 +221,6 @@ void bg3_android_audio_init(int sample_rate, int channels) {
     if (r != AAUDIO_OK || !g_audio_stream) {
         LOGE("AAudio openStream failed: %d", r);
         g_audio_stream = NULL;
-        pthread_mutex_unlock(&g_audio_lock);
         return;
     }
     int32_t burst = AAudioStream_getFramesPerBurst(g_audio_stream);
@@ -156,15 +228,47 @@ void bg3_android_audio_init(int sample_rate, int channels) {
     if (burst > 0) AAudioStream_setBufferSizeInFrames(g_audio_stream, burst * 4);
     uint32_t adaptive = (uint32_t)(dev_frames > 0 ? dev_frames * 3 : 4096);
     g_audio_target_frames = adaptive > 4096 ? adaptive : 4096;
-    AAudioStream_requestStart(g_audio_stream);
+    if (!atomic_load_explicit(&g_audio_paused, memory_order_acquire)) {
+        AAudioStream_requestStart(g_audio_stream);
+    }
     LOGI("AAudio MMAP started: rate=%d burst=%d target=%u perf=%d",
          AAudioStream_getSampleRate(g_audio_stream), burst, g_audio_target_frames,
          AAudioStream_getPerformanceMode(g_audio_stream));
+}
+
+void bg3_android_audio_init(int sample_rate, int channels) {
+    (void)channels;
+    pthread_mutex_lock(&g_audio_lock);
+    if (!g_audio_stream) {
+        bg3_android_audio_open_locked(sample_rate);
+    }
+    pthread_mutex_unlock(&g_audio_lock);
+}
+
+static void bg3_android_audio_set_paused(int paused) {
+    atomic_store_explicit(&g_audio_paused, paused ? 1 : 0, memory_order_release);
+    pthread_mutex_lock(&g_audio_lock);
+    if (g_audio_stream) {
+        if (paused) {
+            AAudioStream_requestPause(g_audio_stream);
+        } else {
+            aaudio_stream_state_t st = AAudioStream_getState(g_audio_stream);
+            if (st == AAUDIO_STREAM_STATE_DISCONNECTED || st == AAUDIO_STREAM_STATE_CLOSED) {
+                AAudioStream_close(g_audio_stream);
+                g_audio_stream = NULL;
+                bg3_android_audio_open_locked(g_audio_sample_rate);
+            } else {
+                atomic_store_explicit(&g_audio_primed, 0, memory_order_release);
+                AAudioStream_requestStart(g_audio_stream);
+            }
+        }
+    }
     pthread_mutex_unlock(&g_audio_lock);
 }
 
 void bg3_android_audio_write(const float *interleaved, int frames) {
     if (!interleaved || frames <= 0) return;
+    if (atomic_load_explicit(&g_audio_paused, memory_order_acquire)) return;
     uint32_t w = atomic_load_explicit(&g_ring_w, memory_order_relaxed);
     uint32_t r = atomic_load_explicit(&g_ring_r, memory_order_acquire);
     uint32_t used = w - r;
@@ -182,6 +286,7 @@ void bg3_android_audio_write(const float *interleaved, int frames) {
 }
 
 uint32_t bg3_android_audio_writable_frames(void) {
+    if (atomic_load_explicit(&g_audio_paused, memory_order_acquire)) return 0;
     uint32_t w = atomic_load_explicit(&g_ring_w, memory_order_relaxed);
     uint32_t r = atomic_load_explicit(&g_ring_r, memory_order_acquire);
     uint32_t used = w - r;
@@ -347,12 +452,16 @@ JNIEXPORT void JNICALL Java_ch_plum_bg3_Bg3Activity_nativeStart(
             g_surf_h = ANativeWindow_getHeight(g_window);
         }
     }
+    g_surface_paused = (g_window == NULL);
+    g_surface_gen++;
     g_bg3_max_width = maxW;
     g_bg3_max_height = maxH;
     bg3_sdl_set_window_size(g_surf_w, g_surf_h);
     int already = g_game_running;
     g_game_running = 1;
+    pthread_cond_broadcast(&g_win_cond);
     pthread_mutex_unlock(&g_win_lock);
+    if (g_window) bg3_android_audio_set_paused(0);
 
     if (already) return;
 
@@ -395,29 +504,64 @@ JNIEXPORT void JNICALL Java_ch_plum_bg3_Bg3Activity_nativeSurfaceChanged(
         JNIEnv *env, jclass cls, jobject jSurface, jint w, jint h) {
     (void)cls;
     pthread_mutex_lock(&g_win_lock);
+    ANativeWindow *nw = jSurface ? ANativeWindow_fromSurface(env, jSurface) : NULL;
+    int changed = (nw != g_window) || g_surface_paused;
     if (g_window) ANativeWindow_release(g_window);
-    g_window = jSurface ? ANativeWindow_fromSurface(env, jSurface) : NULL;
+    g_window = nw;
+    if (nw) {
+        int aw = ANativeWindow_getWidth(nw);
+        int ah = ANativeWindow_getHeight(nw);
+        if (w <= 0 || h <= 0) { w = aw; h = ah; }
+    }
     if (w > 0 && h > 0) {
         g_surf_w = w;
         g_surf_h = h;
         bg3_sdl_set_window_size(w, h);
     }
+    if (nw && changed) {
+        g_surface_gen++;
+        g_surface_paused = 0;
+        LOGI("nativeSurfaceChanged: resumed win=%p %dx%d gen=%llu",
+             (void *)nw, g_surf_w, g_surf_h, (unsigned long long)g_surface_gen);
+    } else if (!nw) {
+        g_surface_paused = 1;
+    }
+    pthread_cond_broadcast(&g_win_cond);
     pthread_mutex_unlock(&g_win_lock);
+    if (nw) bg3_android_audio_set_paused(0);
 }
 
 JNIEXPORT void JNICALL Java_ch_plum_bg3_Bg3Activity_nativeSurfaceDestroyed(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
+    bg3_android_audio_set_paused(1);
     pthread_mutex_lock(&g_win_lock);
+    g_surface_paused = 1;
+    /* Wait briefly for any in-flight vkAcquireNextImageKHR / vkQueuePresentKHR to finish
+     * before Android SurfaceFlinger tears down the ANativeWindow buffer queue. */
+    if (g_in_vk_wsi > 0) {
+        struct timespec dl;
+        clock_gettime(CLOCK_REALTIME, &dl);
+        dl.tv_nsec += 500000000L; /* 500 ms max */
+        if (dl.tv_nsec >= 1000000000L) { dl.tv_sec += 1; dl.tv_nsec -= 1000000000L; }
+        while (g_in_vk_wsi > 0) {
+            if (pthread_cond_timedwait(&g_wsi_done_cond, &g_win_lock, &dl) != 0) break;
+        }
+    }
     if (g_window) {
         ANativeWindow_release(g_window);
         g_window = NULL;
     }
+    LOGI("nativeSurfaceDestroyed: paused cleanly (in_wsi=%d gen=%llu)",
+         g_in_vk_wsi, (unsigned long long)g_surface_gen);
     pthread_mutex_unlock(&g_win_lock);
 }
 
 JNIEXPORT void JNICALL Java_ch_plum_bg3_Bg3Activity_nativeStop(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
+    pthread_mutex_lock(&g_win_lock);
     g_bg3_should_quit = 1;
+    pthread_cond_broadcast(&g_win_cond);
+    pthread_mutex_unlock(&g_win_lock);
 }
 
 JNIEXPORT void JNICALL Java_ch_plum_bg3_Bg3Activity_nativeSetEnv(JNIEnv *env, jclass cls, jstring k, jstring v) {

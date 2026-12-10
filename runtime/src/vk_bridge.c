@@ -3769,6 +3769,9 @@ static int32_t vk_custom_CreateDevice(SeCpu *c, void *ctx) {
     return sysv_ret(c, (uint64_t)(int64_t)r);
 }
 
+/* Active Android ANativeWindow generation bound to the current VkSurfaceKHR. */
+static uint64_t g_active_surface_gen = 0;
+
 /* vkCreateXlibSurfaceKHR -> Android vkCreateAndroidSurfaceKHR! */
 static int32_t vk_custom_CreateXlibSurfaceKHR(SeCpu *c, void *ctx) {
     (void)ctx;
@@ -3777,8 +3780,10 @@ static int32_t vk_custom_CreateXlibSurfaceKHR(SeCpu *c, void *ctx) {
 #ifdef __ANDROID__
     PFN_vkCreateAndroidSurfaceKHR cas =
         (PFN_vkCreateAndroidSurfaceKHR)g_vk_gipa(inst, "vkCreateAndroidSurfaceKHR");
-    ANativeWindow *win = (ANativeWindow *)bg3_android_get_window();
+    uint64_t surf_gen = 0;
+    ANativeWindow *win = (ANativeWindow *)bg3_android_acquire_window_wait(&surf_gen);
     if (!cas || !win || !out_surf) {
+        if (win) ANativeWindow_release(win);
         LOGE("vkCreateXlibSurfaceKHR->Android failed: cas=%p win=%p", (void *)cas, (void *)win);
         return sysv_ret(c, (uint64_t)(int64_t)VK_ERROR_SURFACE_LOST_KHR);
     }
@@ -3787,8 +3792,12 @@ static int32_t vk_custom_CreateXlibSurfaceKHR(SeCpu *c, void *ctx) {
     asci.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
     asci.window = win;
     VkResult r = cas(inst, &asci, NULL, out_surf);
-    LOGI("vkCreateXlibSurfaceKHR -> vkCreateAndroidSurfaceKHR(win=%p) = %d (surf=0x%llx)",
-         (void *)win, r, (unsigned long long)*out_surf);
+    ANativeWindow_release(win);
+    if (r == VK_SUCCESS) {
+        __atomic_store_n(&g_active_surface_gen, surf_gen, __ATOMIC_RELEASE);
+    }
+    LOGI("vkCreateXlibSurfaceKHR -> vkCreateAndroidSurfaceKHR(win=%p gen=%llu) = %d (surf=0x%llx)",
+         (void *)win, (unsigned long long)surf_gen, r, (unsigned long long)(out_surf ? *out_surf : 0));
     return sysv_ret(c, (uint64_t)(int64_t)r);
 #else
     (void)inst;
@@ -4028,6 +4037,19 @@ static int32_t vk_custom_DestroySwapchainKHR(SeCpu *c, void *ctx) {
 
 static int32_t vk_custom_AcquireNextImageKHR(SeCpu *c, void *ctx) {
     PFN_vkAcquireNextImageKHR fn = (PFN_vkAcquireNextImageKHR)ctx;
+#ifdef __ANDROID__
+    uint64_t cur_gen = 0;
+    if (bg3_android_wsi_enter(&cur_gen) != 0) {
+        return sysv_ret(c, (uint64_t)(int64_t)VK_ERROR_SURFACE_LOST_KHR);
+    }
+    uint64_t act_gen = __atomic_load_n(&g_active_surface_gen, __ATOMIC_ACQUIRE);
+    if (act_gen != 0 && cur_gen != act_gen) {
+        bg3_android_wsi_leave();
+        LOGI("vkAcquireNextImageKHR: resumed with new surface (gen %llu -> %llu), triggering recreate",
+             (unsigned long long)act_gen, (unsigned long long)cur_gen);
+        return sysv_ret(c, (uint64_t)(int64_t)VK_ERROR_SURFACE_LOST_KHR);
+    }
+#endif
     uint64_t t0 = vk_now_ns();
     VkResult r = fn((VkDevice)(uintptr_t)SYSV_ARG0(c),
                     (VkSwapchainKHR)(uintptr_t)SYSV_ARG1(c),
@@ -4036,17 +4058,50 @@ static int32_t vk_custom_AcquireNextImageKHR(SeCpu *c, void *ctx) {
                     (VkFence)(uintptr_t)SYSV_ARG4(c),
                     (uint32_t *)(uintptr_t)SYSV_ARG5(c));
     __atomic_fetch_add(&g_vk_acq_acc_ns, vk_now_ns() - t0, __ATOMIC_RELAXED);
+#ifdef __ANDROID__
+    bg3_android_wsi_leave();
+    if (r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) {
+        if (bg3_android_is_surface_paused()) {
+            uint64_t rgen = 0;
+            if (bg3_android_wsi_enter(&rgen) == 0) bg3_android_wsi_leave();
+        }
+        r = VK_ERROR_SURFACE_LOST_KHR;
+    }
+#endif
     if (r == VK_SUBOPTIMAL_KHR) r = VK_SUCCESS;
     return sysv_ret(c, (uint64_t)(int64_t)r);
 }
 
 static int32_t vk_custom_AcquireNextImage2KHR(SeCpu *c, void *ctx) {
     PFN_vkAcquireNextImage2KHR fn = (PFN_vkAcquireNextImage2KHR)ctx;
+#ifdef __ANDROID__
+    uint64_t cur_gen = 0;
+    if (bg3_android_wsi_enter(&cur_gen) != 0) {
+        return sysv_ret(c, (uint64_t)(int64_t)VK_ERROR_SURFACE_LOST_KHR);
+    }
+    uint64_t act_gen = __atomic_load_n(&g_active_surface_gen, __ATOMIC_ACQUIRE);
+    if (act_gen != 0 && cur_gen != act_gen) {
+        bg3_android_wsi_leave();
+        LOGI("vkAcquireNextImage2KHR: resumed with new surface (gen %llu -> %llu), triggering recreate",
+             (unsigned long long)act_gen, (unsigned long long)cur_gen);
+        return sysv_ret(c, (uint64_t)(int64_t)VK_ERROR_SURFACE_LOST_KHR);
+    }
+#endif
     uint64_t t0 = vk_now_ns();
     VkResult r = fn((VkDevice)(uintptr_t)SYSV_ARG0(c),
                     (const VkAcquireNextImageInfoKHR *)(uintptr_t)SYSV_ARG1(c),
                     (uint32_t *)(uintptr_t)SYSV_ARG2(c));
     __atomic_fetch_add(&g_vk_acq_acc_ns, vk_now_ns() - t0, __ATOMIC_RELAXED);
+#ifdef __ANDROID__
+    bg3_android_wsi_leave();
+    if (r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) {
+        if (bg3_android_is_surface_paused()) {
+            uint64_t rgen = 0;
+            if (bg3_android_wsi_enter(&rgen) == 0) bg3_android_wsi_leave();
+        }
+        r = VK_ERROR_SURFACE_LOST_KHR;
+    }
+#endif
     if (r == VK_SUBOPTIMAL_KHR) r = VK_SUCCESS;
     return sysv_ret(c, (uint64_t)(int64_t)r);
 }
@@ -4227,6 +4282,17 @@ static int32_t vk_custom_QueuePresentKHR(SeCpu *c, void *ctx) {
     if (__atomic_load_n(&g_bg3_present_tid, __ATOMIC_RELAXED) == 0) {
         __atomic_store_n(&g_bg3_present_tid, (int)gettid(), __ATOMIC_RELAXED);
     }
+    uint64_t cur_gen = 0;
+    if (bg3_android_wsi_enter(&cur_gen) != 0) {
+        return sysv_ret(c, (uint64_t)(int64_t)VK_ERROR_SURFACE_LOST_KHR);
+    }
+    uint64_t act_gen = __atomic_load_n(&g_active_surface_gen, __ATOMIC_ACQUIRE);
+    if (act_gen != 0 && cur_gen != act_gen) {
+        bg3_android_wsi_leave();
+        LOGI("vkQueuePresentKHR: resumed with new surface (gen %llu -> %llu), triggering recreate",
+             (unsigned long long)act_gen, (unsigned long long)cur_gen);
+        return sysv_ret(c, (uint64_t)(int64_t)VK_ERROR_SURFACE_LOST_KHR);
+    }
 #endif
     uint64_t t_pre = vk_now_ns();
     VkQueue queue = (VkQueue)(uintptr_t)SYSV_ARG0(c);
@@ -4266,6 +4332,20 @@ static int32_t vk_custom_QueuePresentKHR(SeCpu *c, void *ctx) {
     }
     VkResult r = fn(queue, puse);
     uint64_t t_post = vk_now_ns();
+#ifdef __ANDROID__
+    bg3_android_wsi_leave();
+    if (r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) {
+        LOGI("vkQueuePresentKHR res=%d (paused=%d gen=%llu/%llu) -> awaiting surface resume",
+             (int)r, bg3_android_is_surface_paused(),
+             (unsigned long long)bg3_android_surface_gen(),
+             (unsigned long long)__atomic_load_n(&g_active_surface_gen, __ATOMIC_ACQUIRE));
+        if (bg3_android_is_surface_paused()) {
+            uint64_t rgen = 0;
+            if (bg3_android_wsi_enter(&rgen) == 0) bg3_android_wsi_leave();
+        }
+        return sysv_ret(c, (uint64_t)(int64_t)VK_ERROR_SURFACE_LOST_KHR);
+    }
+#endif
     if (r == VK_SUBOPTIMAL_KHR) r = VK_SUCCESS;
 
     static uint64_t frames = 0;

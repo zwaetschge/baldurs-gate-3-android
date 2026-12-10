@@ -191,6 +191,13 @@ public class Bg3Activity extends Activity implements SurfaceHolder.Callback {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        hideSystemUi();
+        requestTargetRefreshRate(targetRefreshHz);
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemUi();
@@ -198,6 +205,7 @@ public class Bg3Activity extends Activity implements SurfaceHolder.Callback {
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
+        holder.setFixedSize(maxW, maxH);
         applySurfaceFrameRate(holder.getSurface());
         if (!started) {
             started = true;
@@ -205,7 +213,7 @@ public class Bg3Activity extends Activity implements SurfaceHolder.Callback {
                     Launcher.userDir(this).getAbsolutePath(),
                     maxW, maxH, holder.getSurface());
         } else {
-            nativeSurfaceChanged(holder.getSurface(), surfaceView.getWidth(), surfaceView.getHeight());
+            nativeSurfaceChanged(holder.getSurface(), maxW, maxH);
         }
     }
 
