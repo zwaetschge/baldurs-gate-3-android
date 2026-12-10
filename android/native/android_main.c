@@ -424,9 +424,12 @@ static void *bg3_engine_thread(void *opaque) {
         snprintf(done_line, sizeof(done_line), "[bg3] exited rc=%d audio_underruns=%u", rc, bg3_android_audio_underruns());
         append_runtime_log(done_line);
     }
+    bg3_vk_save_pipeline_cache(1);
     bg3_android_audio_shutdown();
+    fflush(NULL);
     free(lp);
     g_game_running = 0;
+    _exit(rc);
     return NULL;
 }
 

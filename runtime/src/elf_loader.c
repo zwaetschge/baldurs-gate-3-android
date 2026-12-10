@@ -548,11 +548,21 @@ int bg3_elf_run_main(const char *game_dir, const char *user_dir, int argc, char 
     snprintf(g_bg3_game_dir, sizeof(g_bg3_game_dir), "%s", game_dir);
     snprintf(g_bg3_user_dir, sizeof(g_bg3_user_dir), "%s", user_dir);
 
-    /* Ensure user_dir exists and set XDG_DATA_HOME / HOME for BG3 profile & shader caches. */
+    /* Ensure user_dir and cache dirs exist and set XDG_* / HOME / Mesa shader cache envs. */
     mkdir(user_dir, 0755);
     setenv("XDG_DATA_HOME", user_dir, 1);
     setenv("XDG_STATE_HOME", user_dir, 1);
     setenv("HOME", user_dir, 1);
+    {
+        char cache_dir[640], mesa_dir[640];
+        snprintf(cache_dir, sizeof(cache_dir), "%s/.cache", user_dir);
+        snprintf(mesa_dir, sizeof(mesa_dir), "%s/.cache/mesa", user_dir);
+        mkdir(cache_dir, 0755);
+        mkdir(mesa_dir, 0755);
+        setenv("XDG_CACHE_HOME", cache_dir, 1);
+        setenv("MESA_SHADER_CACHE_DIR", mesa_dir, 1);
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
+    }
 #ifdef __ANDROID__
     /* Activate BG3's native handheld/Steam Deck memory & controller defaults unless explicitly overridden. */
     {

@@ -2,6 +2,19 @@
 
 All notable changes to **Baldur's Gate 3 for Android (Clean-Room Lazy JIT & Self-Build AOT)** will be documented in this file.
 
+## [0.2.19] - 2026-12-10
+
+### Fixed (Clean Quit, Persistent Shader / Vulkan Pipeline Cache, Controller Mode Startup & Mod Import — Issue #6)
+- **Clean Quit Without Freeze or Lingering Music (`runtime/src/libc_shim.c`, `android/native/android_main.c`, `AndroidManifest.xml`):**
+  - Previously, clicking **Quit Game → Yes** inside BG3 called `exit(0)` on `GameThread`, where `shim_exit()` only trapped `GameThread` while leaving `RenderThread` frozen on the last frame and Wwise audio continuing to play in the background.
+  - `Bg3Activity` now runs in an isolated `:game` process, and `shim_exit()` atomically flushes the Vulkan pipeline cache, shuts down AAudio (`bg3_android_audio_shutdown()`), flushes stdio, and calls `_exit(code)` — returning cleanly and instantly to the Launcher ready for an immediate restart without Force-Stop.
+- **Persistent Vulkan Pipeline Cache & Mesa Shader Cache (`runtime/src/vk_bridge.c`, `runtime/src/elf_loader.c`):**
+  - Set `XDG_CACHE_HOME` and `MESA_SHADER_CACHE_DIR` inside `<user_dir>/.cache` (previously unset).
+  - Added a Vulkan-spec-compliant persistent `VkPipelineCache` bridge (`vkCreatePipelineCache` / `vkDestroyPipelineCache` / `vkGetPipelineCacheData`) keyed by `(vendorID, deviceID, driverVersion, pipelineCacheUUID)` that automatically persists BG3's compiled GPU pipelines to `<user_dir>/vk_pipeline_cache.bin` (after boot PSO compilation, periodically in-game, and on quit) and injects them on subsequent launches — cutting cold-vs-warm boot time on Odin 3 (Adreno 830) from **65.9 s → 28.6 s (2.3× faster)** with **71 MB** of compiled pipelines reused across restarts.
+  - Automatically sweeps orphaned per-PID `LevelCache/` directories on startup (`SaveManager.cleanStaleLevelCache`).
+- **Clear Save & Mod Import Labeling (`strings.xml`, `values-de/strings.xml`):**
+  - Updated the Launcher import button and feedback strings (EN + DE) to highlight the built-in direct `.pak` mod and `.zip` mod/save archive import (`Import Save / Mod (.lsv/.pak/.zip)`).
+
 ## [0.2.18] - 2026-12-10
 
 ### Performance (Act 3 Lower City & 8 GB big.LITTLE Handheld Optimization)

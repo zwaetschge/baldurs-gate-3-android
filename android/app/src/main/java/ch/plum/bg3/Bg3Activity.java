@@ -86,6 +86,7 @@ public class Bg3Activity extends Activity implements SurfaceHolder.Callback {
             maxW = (mode == 2) ? 1920 : (mode == 1 ? 1600 : 1280);
         }
 
+        SaveManager.cleanStaleLevelCache(this);
         SaveManager.applyPerformancePreset(this, preset, maxW, maxH);
         nativeSetEnv("BG3_PRESENT_MODE", "fifo");
         nativeSetEnv("BG3_CVRS", "0");
@@ -93,6 +94,8 @@ public class Bg3Activity extends Activity implements SurfaceHolder.Callback {
         nativeSetEnv("BG3_FPS_CAP", preset == SaveManager.PRESET_CUSTOM ? "0" : "60");
         nativeSetEnv("BG3_STEAMDECK", preset == SaveManager.PRESET_CUSTOM ? "1" : "0");
         nativeSetEnv("BG3_SWAP_RB", prefs.getBoolean(Launcher.PREF_SWAP_RB, false) ? "1" : "0");
+        int padMode = prefs.getInt(Launcher.PREF_PAD_MODE, 0);
+        boolean hwPad = hasPhysicalGamepad();
         targetRefreshHz = (preset == SaveManager.PRESET_CUSTOM) ? 120f : 60f;
         requestTargetRefreshRate(targetRefreshHz);
 
@@ -123,9 +126,8 @@ public class Bg3Activity extends Activity implements SurfaceHolder.Callback {
         root.addView(surfaceView, svLp);
 
         padView = new PadView(this);
-        int padMode = prefs.getInt(Launcher.PREF_PAD_MODE, 0);
         padView.setPadMode(padMode);
-        if (padMode == 0 && hasPhysicalGamepad()) {
+        if (padMode == 0 && hwPad) {
             padView.hideForHardwarePad();
         }
         root.addView(padView, new FrameLayout.LayoutParams(

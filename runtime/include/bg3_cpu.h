@@ -255,6 +255,7 @@ void bg3_register_pthread_shims(void);
 void bg3_pin_render_thread(void);
 void bg3_register_sdl2_shims(void);
 void bg3_register_vk_shims(void);
+void bg3_vk_save_pipeline_cache(int force);
 void bg3_register_alsa_shims(void);
 void bg3_register_stubs_shims(void);
 

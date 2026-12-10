@@ -3675,6 +3675,196 @@ static void vk_init_cvrs3_device(VkPhysicalDevice pd, VkDevice dev) {
 }
 
 /* Device creation: ignore guest allocation callbacks (pass NULL) and filter unsupported exts. */
+/* ============================================================================
+ * Persistent Vulkan Pipeline Cache (survives BG3's early exit(0) on Quit &
+ * swipe-kills so Qualcomm Adreno / Mesa Turnip reuse compiled GPU shaders!)
+ * ============================================================================ */
+#define BG3_PCACHE_MAGIC   0x43504742u /* 'BGPC' */
+#define BG3_PCACHE_VERSION 1u
+#define BG3_PCACHE_MAX_HANDLES 32
+
+typedef struct Bg3PcacheHdr {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t vendor_id;
+    uint32_t device_id;
+    uint32_t driver_ver;
+    uint32_t data_size;
+    uint8_t  uuid[16];
+} Bg3PcacheHdr;
+
+static pthread_mutex_t g_pcache_lock = PTHREAD_MUTEX_INITIALIZER;
+static VkDevice g_pcache_dev = VK_NULL_HANDLE;
+static uint32_t g_pcache_vendor = 0;
+static uint32_t g_pcache_device = 0;
+static uint32_t g_pcache_drvver = 0;
+static uint8_t  g_pcache_uuid[16];
+static int      g_pcache_props_ok = 0;
+static VkPipelineCache g_pcaches[BG3_PCACHE_MAX_HANDLES];
+static int      g_pcache_cnt = 0;
+static size_t   g_pcache_last_saved_sz = 0;
+static PFN_vkCreatePipelineCache  g_pfn_CreatePipelineCache = NULL;
+static PFN_vkDestroyPipelineCache g_pfn_DestroyPipelineCache = NULL;
+static PFN_vkGetPipelineCacheData g_pfn_GetPipelineCacheData = NULL;
+static PFN_vkMergePipelineCaches  g_pfn_MergePipelineCaches = NULL;
+
+static int vk_pcache_path(char *out, size_t out_sz) {
+    const char *ud = g_bg3_user_dir[0] ? g_bg3_user_dir : getenv("BG3_USER_DIR");
+    if (!ud || !ud[0]) return 0;
+    snprintf(out, out_sz, "%s/vk_pipeline_cache.bin", ud);
+    return 1;
+}
+
+void bg3_vk_save_pipeline_cache(int force) {
+    pthread_mutex_lock(&g_pcache_lock);
+    if (!g_pcache_dev || !g_pcache_props_ok || g_pcache_cnt <= 0 || !g_pfn_GetPipelineCacheData) {
+        pthread_mutex_unlock(&g_pcache_lock);
+        return;
+    }
+    VkDevice dev = g_pcache_dev;
+    VkPipelineCache src[BG3_PCACHE_MAX_HANDLES];
+    int n = g_pcache_cnt;
+    if (n > BG3_PCACHE_MAX_HANDLES) n = BG3_PCACHE_MAX_HANDLES;
+    for (int i = 0; i < n; i++) src[i] = g_pcaches[i];
+    pthread_mutex_unlock(&g_pcache_lock);
+
+    VkPipelineCache target = src[0];
+    VkPipelineCache merged = VK_NULL_HANDLE;
+    if (n > 1 && g_pfn_CreatePipelineCache && g_pfn_MergePipelineCaches && g_pfn_DestroyPipelineCache) {
+        VkPipelineCacheCreateInfo mci;
+        memset(&mci, 0, sizeof(mci));
+        mci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+        if (g_pfn_CreatePipelineCache(dev, &mci, NULL, &merged) == VK_SUCCESS && merged) {
+            if (g_pfn_MergePipelineCaches(dev, merged, (uint32_t)n, src) == VK_SUCCESS) {
+                target = merged;
+            }
+        }
+    }
+
+    size_t sz = 0;
+    VkResult qr = g_pfn_GetPipelineCacheData(dev, target, &sz, NULL);
+    if (qr == VK_SUCCESS && sz >= 1024 && sz <= (128u * 1024u * 1024u)) {
+        size_t prev = __atomic_load_n(&g_pcache_last_saved_sz, __ATOMIC_RELAXED);
+        if (force || prev == 0 || sz > prev + 8192u) {
+            void *buf = malloc(sz);
+            if (buf) {
+                size_t got = sz;
+                if (g_pfn_GetPipelineCacheData(dev, target, &got, buf) == VK_SUCCESS && got >= 1024) {
+                    char path[640], tmp[656];
+                    if (vk_pcache_path(path, sizeof(path))) {
+                        snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+                        FILE *f = fopen(tmp, "wb");
+                        if (f) {
+                            Bg3PcacheHdr hdr;
+                            hdr.magic = BG3_PCACHE_MAGIC;
+                            hdr.version = BG3_PCACHE_VERSION;
+                            hdr.vendor_id = g_pcache_vendor;
+                            hdr.device_id = g_pcache_device;
+                            hdr.driver_ver = g_pcache_drvver;
+                            hdr.data_size = (uint32_t)got;
+                            memcpy(hdr.uuid, g_pcache_uuid, 16);
+                            size_t w1 = fwrite(&hdr, sizeof(hdr), 1, f);
+                            size_t w2 = fwrite(buf, 1, got, f);
+                            int ok = (w1 == 1 && w2 == got && fflush(f) == 0);
+                            fclose(f);
+                            if (ok && rename(tmp, path) == 0) {
+                                __atomic_store_n(&g_pcache_last_saved_sz, got, __ATOMIC_RELAXED);
+                                LOGI("VKOPT PCACHE: saved %zu KB (%d cache%s, force=%d)",
+                                     got / 1024u, n, n == 1 ? "" : "s", force);
+                            } else {
+                                unlink(tmp);
+                            }
+                        }
+                    }
+                }
+                free(buf);
+            }
+        }
+    }
+    if (merged && g_pfn_DestroyPipelineCache) {
+        g_pfn_DestroyPipelineCache(dev, merged, NULL);
+    }
+}
+
+static int32_t vk_custom_CreatePipelineCache(SeCpu *c, void *ctx) {
+    PFN_vkCreatePipelineCache fn = (PFN_vkCreatePipelineCache)ctx;
+    VkDevice dev = (VkDevice)(uintptr_t)SYSV_ARG0(c);
+    const VkPipelineCacheCreateInfo *ci = (const VkPipelineCacheCreateInfo *)(uintptr_t)SYSV_ARG1(c);
+    const VkAllocationCallbacks *al = (const VkAllocationCallbacks *)(uintptr_t)SYSV_ARG2(c);
+    VkPipelineCache *out = (VkPipelineCache *)(uintptr_t)SYSV_ARG3(c);
+
+    VkPipelineCacheCreateInfo mod_ci;
+    const VkPipelineCacheCreateInfo *use_ci = ci;
+    void *loaded_blob = NULL;
+
+    if (ci && ci->initialDataSize == 0 && g_pcache_props_ok) {
+        char path[640];
+        if (vk_pcache_path(path, sizeof(path))) {
+            FILE *f = fopen(path, "rb");
+            if (f) {
+                Bg3PcacheHdr hdr;
+                if (fread(&hdr, sizeof(hdr), 1, f) == 1 &&
+                    hdr.magic == BG3_PCACHE_MAGIC &&
+                    hdr.version == BG3_PCACHE_VERSION &&
+                    hdr.vendor_id == g_pcache_vendor &&
+                    hdr.device_id == g_pcache_device &&
+                    hdr.driver_ver == g_pcache_drvver &&
+                    memcmp(hdr.uuid, g_pcache_uuid, 16) == 0 &&
+                    hdr.data_size >= 1024u && hdr.data_size <= (128u * 1024u * 1024u)) {
+                    loaded_blob = malloc(hdr.data_size);
+                    if (loaded_blob && fread(loaded_blob, 1, hdr.data_size, f) == hdr.data_size) {
+                        mod_ci = *ci;
+                        mod_ci.initialDataSize = hdr.data_size;
+                        mod_ci.pInitialData = loaded_blob;
+                        use_ci = &mod_ci;
+                        __atomic_store_n(&g_pcache_last_saved_sz, hdr.data_size, __ATOMIC_RELAXED);
+                        LOGI("VKOPT PCACHE: loaded %u KB persisted Vulkan pipeline cache",
+                             hdr.data_size / 1024u);
+                    } else {
+                        free(loaded_blob);
+                        loaded_blob = NULL;
+                    }
+                }
+                fclose(f);
+            }
+        }
+    } else if (ci && ci->initialDataSize > 0) {
+        LOGI("VKOPT PCACHE: guest supplied %zu KB pipeline cache", ci->initialDataSize / 1024u);
+    }
+
+    VkResult r = fn(dev, use_ci, al, out);
+    free(loaded_blob);
+    if (r == VK_SUCCESS && out && *out) {
+        pthread_mutex_lock(&g_pcache_lock);
+        if (g_pcache_cnt < BG3_PCACHE_MAX_HANDLES) {
+            g_pcaches[g_pcache_cnt++] = *out;
+        }
+        pthread_mutex_unlock(&g_pcache_lock);
+    }
+    return sysv_ret(c, (uint64_t)(int64_t)r);
+}
+
+static int32_t vk_custom_DestroyPipelineCache(SeCpu *c, void *ctx) {
+    PFN_vkDestroyPipelineCache fn = (PFN_vkDestroyPipelineCache)ctx;
+    VkDevice dev = (VkDevice)(uintptr_t)SYSV_ARG0(c);
+    VkPipelineCache cache = (VkPipelineCache)(uintptr_t)SYSV_ARG1(c);
+    const VkAllocationCallbacks *al = (const VkAllocationCallbacks *)(uintptr_t)SYSV_ARG2(c);
+    if (cache) {
+        /* Flush before guest destroys the cache so compiled shaders are never lost! */
+        bg3_vk_save_pipeline_cache(0);
+        pthread_mutex_lock(&g_pcache_lock);
+        for (int i = 0; i < g_pcache_cnt; i++) {
+            if (g_pcaches[i] == cache) {
+                g_pcaches[i] = g_pcaches[--g_pcache_cnt];
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_pcache_lock);
+    }
+    fn(dev, cache, al);
+    return sysv_ret_void(c);
+}
+
 static int32_t vk_custom_CreateDevice(SeCpu *c, void *ctx) {
     PFN_vkCreateDevice fn = (PFN_vkCreateDevice)ctx;
     VkPhysicalDevice pd = (VkPhysicalDevice)(uintptr_t)SYSV_ARG0(c);
@@ -3894,7 +4084,7 @@ static int32_t vk_custom_CreateDevice(SeCpu *c, void *ctx) {
                 }
             }
         }
-        /* Detect Vulkan 1.3 (core VK_ATTACHMENT_STORE_OP_NONE) so RO-depth optimization never uses DONT_CARE */
+        /* Detect Vulkan 1.3 (core VK_ATTACHMENT_STORE_OP_NONE) & capture GPU pipeline-cache UUID */
         {
             PFN_vkGetPhysicalDeviceProperties gpdp_ver =
                 (PFN_vkGetPhysicalDeviceProperties)g_vk_gipa(g_vk_instance, "vkGetPhysicalDeviceProperties");
@@ -3903,6 +4093,18 @@ static int32_t vk_custom_CreateDevice(SeCpu *c, void *ctx) {
                 memset(&vp, 0, sizeof(vp));
                 gpdp_ver(pd, &vp);
                 g_has_store_op_none = (vp.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0));
+                pthread_mutex_lock(&g_pcache_lock);
+                g_pcache_dev = *out_dev;
+                g_pcache_vendor = vp.vendorID;
+                g_pcache_device = vp.deviceID;
+                g_pcache_drvver = vp.driverVersion;
+                memcpy(g_pcache_uuid, vp.pipelineCacheUUID, 16);
+                g_pcache_props_ok = 1;
+                g_pfn_CreatePipelineCache = (PFN_vkCreatePipelineCache)g_vk_gdpa(*out_dev, "vkCreatePipelineCache");
+                g_pfn_DestroyPipelineCache = (PFN_vkDestroyPipelineCache)g_vk_gdpa(*out_dev, "vkDestroyPipelineCache");
+                g_pfn_GetPipelineCacheData = (PFN_vkGetPipelineCacheData)g_vk_gdpa(*out_dev, "vkGetPipelineCacheData");
+                g_pfn_MergePipelineCaches = (PFN_vkMergePipelineCaches)g_vk_gdpa(*out_dev, "vkMergePipelineCaches");
+                pthread_mutex_unlock(&g_pcache_lock);
             }
         }
         if (bda_enabled && *out_dev) {
@@ -4712,6 +4914,10 @@ static int32_t vk_custom_QueuePresentKHR(SeCpu *c, void *ctx) {
             }
         }
     }
+    if (frames == 600ULL || frames == 3200ULL || (frames > 3200ULL && (frames % 3600ULL) == 0ULL)) {
+        /* Persist compiled Vulkan GPU pipelines automatically after startup LoadPsoCache & periodically in-game */
+        bg3_vk_save_pipeline_cache(0);
+    }
     if (frames <= 5) {
         LOGI("vkQueuePresentKHR frame=%llu res=%d", (unsigned long long)frames, (int)r);
     }
@@ -4770,6 +4976,10 @@ static uint64_t wrap_vk_symbol(const char *name, void *host_fn) {
         va = bg3_register_trampoline_ctx(tname, vk_custom_AcquireNextImage2KHR, host_fn);
     } else if (strcmp(name, "vkCreateImage") == 0) {
         va = bg3_register_trampoline_ctx(tname, vk_custom_CreateImage, host_fn);
+    } else if (strcmp(name, "vkCreatePipelineCache") == 0) {
+        va = bg3_register_trampoline_ctx(tname, vk_custom_CreatePipelineCache, host_fn);
+    } else if (strcmp(name, "vkDestroyPipelineCache") == 0) {
+        va = bg3_register_trampoline_ctx(tname, vk_custom_DestroyPipelineCache, host_fn);
     } else if (vk_cvrs_mode() >= 3 && strcmp(name, "vkCreateBuffer") == 0) {
         va = bg3_register_trampoline_ctx(tname, vk_custom_CreateBuffer, host_fn);
     } else if (strcmp(name, "vkGetPhysicalDeviceMemoryProperties") == 0) {

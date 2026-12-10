@@ -48,6 +48,30 @@ public final class SaveManager {
     }
 
     /**
+     * Remove orphaned per-PID LevelCache subdirectories left over from prior sessions/kills.
+     */
+    public static void cleanStaleLevelCache(Context ctx) {
+        File lc = new File(Launcher.userDir(ctx), "Larian Studios/Baldur's Gate 3/LevelCache");
+        if (!lc.isDirectory()) return;
+        File[] kids = lc.listFiles();
+        if (kids == null || kids.length <= 2) return;
+        for (File k : kids) {
+            if (k.isDirectory()) deleteRec(k);
+        }
+    }
+
+    private static void deleteRec(File f) {
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) {
+                for (File k : kids) deleteRec(k);
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+
+    /**
      * Merge performance/60-FPS settings into BG3's graphicSettings.lsx while preserving
      * existing keys (calibration, custom entries). Does nothing for PRESET_CUSTOM.
      */

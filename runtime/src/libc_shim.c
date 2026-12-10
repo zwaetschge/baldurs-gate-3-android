@@ -1433,11 +1433,26 @@ static int32_t shim_difftime(SeCpu *c) { sysv_fret_d(c, difftime((time_t)SYSV_AR
 /* Random / Exit / Signals */
 static int32_t shim_rand(SeCpu *c) { return sysv_ret(c, (uint64_t)rand()); }
 static int32_t shim_srand(SeCpu *c) { srand((unsigned int)SYSV_ARG0(c)); return sysv_ret_void(c); }
+static volatile int g_bg3_exit_in_progress = 0;
 static int32_t shim_exit(SeCpu *c) {
-    LOGI("guest exit(%d)", (int)SYSV_ARG0(c));
-    c->r[R_RAX] = SYSV_ARG0(c);
+    int code = (int)SYSV_ARG0(c);
+    LOGI("guest exit(%d)", code);
+#ifdef __ANDROID__
+    if (__atomic_exchange_n(&g_bg3_exit_in_progress, 1, __ATOMIC_ACQ_REL) == 0) {
+        g_bg3_should_quit = 1;
+        bg3_vk_save_pipeline_cache(1);
+        bg3_android_audio_shutdown();
+        fflush(NULL);
+        _exit(code);
+    }
+    /* Another thread already initiated clean process exit; wait briefly for _exit(). */
+    usleep(500000);
+    _exit(code);
+#else
+    c->r[R_RAX] = (uint64_t)code;
     c->error = SE_TRAP;
     return SE_TRAP;
+#endif
 }
 static int32_t shim_abort(SeCpu *c) {
     LOGE("guest abort() called at rip=0x%llx", (unsigned long long)c->rip);
