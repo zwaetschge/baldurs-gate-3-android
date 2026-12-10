@@ -2,6 +2,14 @@
 
 All notable changes to **Baldur's Gate 3 for Android (Clean-Room Lazy JIT & Self-Build AOT)** will be documented in this file.
 
+## [0.2.15] - 2026-12-10
+
+### Fixed (First-Battle Mouse/Cursor Compositing Crash — Issue #3)
+- **Populated ABI-Exact `SDL_PixelFormat` on `SDL_CreateRGBSurface` & `SDL_CreateRGBSurfaceFrom` (`runtime/src/sdl2_bridge.c`):**
+  - Both SDL surface constructors previously left `SDL_Surface.format` as `NULL`.
+  - When BG3 composited a combat/action cursor overlay during the first battle (reading `surface->format->BitsPerPixel` at offset `+0x10` and `R/G/B/Amask` at `+0x14..+0x20`), the game hit a deterministic `SIGSEGV` at `addr=0x10` even with ~945 MB RAM still free.
+  - Embedded an ABI-verified `SDL_PixelFormat` struct inside every allocated `SDL_Surface` (with `_Static_assert` offset checks, proper `BitsPerPixel`/`BytesPerPixel`/channel masks/shifts/losses from all SysV register + stack arguments, safe `refcount` handling in `SDL_FreeSurface`, and a real 32-bpp nearest-neighbor blit in `SDL_UpperBlitScaled`).
+
 ## [0.2.11] - 2026-12-09
 
 ### Fixed (Eliminated 1080p 2×1 Horizontal Pixel Doubling, Unresolved 2×2 Foliage Dither & Off-by-One FSR 2.2 Presets)

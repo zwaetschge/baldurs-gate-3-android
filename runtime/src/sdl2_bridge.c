@@ -51,9 +51,31 @@ typedef struct Bg3SDLSysWMInfo {
     } info;
 } Bg3SDLSysWMInfo;
 
+typedef struct Bg3SDLPixelFormat {
+    uint32_t format;
+    void *palette;
+    uint8_t BitsPerPixel;
+    uint8_t BytesPerPixel;
+    uint8_t padding[2];
+    uint32_t Rmask;
+    uint32_t Gmask;
+    uint32_t Bmask;
+    uint32_t Amask;
+    uint8_t Rloss;
+    uint8_t Gloss;
+    uint8_t Bloss;
+    uint8_t Aloss;
+    uint8_t Rshift;
+    uint8_t Gshift;
+    uint8_t Bshift;
+    uint8_t Ashift;
+    int32_t refcount;
+    struct Bg3SDLPixelFormat *next;
+} Bg3SDLPixelFormat;
+
 typedef struct Bg3SDLSurface {
     uint32_t flags;
-    void *format;
+    Bg3SDLPixelFormat *format;
     int32_t w, h;
     int32_t pitch;
     void *pixels;
@@ -64,6 +86,21 @@ typedef struct Bg3SDLSurface {
     void *map;
     int32_t refcount;
 } Bg3SDLSurface;
+
+typedef struct Bg3SDLSurfaceAlloc {
+    Bg3SDLSurface surf;
+    Bg3SDLPixelFormat fmt;
+} Bg3SDLSurfaceAlloc;
+
+_Static_assert(offsetof(Bg3SDLPixelFormat, BitsPerPixel) == 0x10, "SDL_PixelFormat.BitsPerPixel offset");
+_Static_assert(offsetof(Bg3SDLPixelFormat, Rmask) == 0x14, "SDL_PixelFormat.Rmask offset");
+_Static_assert(offsetof(Bg3SDLPixelFormat, Gmask) == 0x18, "SDL_PixelFormat.Gmask offset");
+_Static_assert(offsetof(Bg3SDLPixelFormat, Bmask) == 0x1c, "SDL_PixelFormat.Bmask offset");
+_Static_assert(offsetof(Bg3SDLPixelFormat, Amask) == 0x20, "SDL_PixelFormat.Amask offset");
+_Static_assert(offsetof(Bg3SDLSurface, format) == 0x08, "SDL_Surface.format offset");
+_Static_assert(offsetof(Bg3SDLSurface, w) == 0x10, "SDL_Surface.w offset");
+_Static_assert(offsetof(Bg3SDLSurface, pitch) == 0x18, "SDL_Surface.pitch offset");
+_Static_assert(offsetof(Bg3SDLSurface, pixels) == 0x20, "SDL_Surface.pixels offset");
 
 /* SDL_Event is a 56-byte union in SDL2. */
 typedef struct Bg3SDLEvent {
@@ -370,33 +407,139 @@ static int32_t shim_SDL_GetDefaultCursor(SeCpu *c) { return sysv_ret(c, 0x53444C
 static int32_t shim_SDL_SetCursor(SeCpu *c) { return sysv_ret_void(c); }
 static int32_t shim_SDL_FreeCursor(SeCpu *c) { return sysv_ret_void(c); }
 
+static void bg3_sdl_mask_shift_loss(uint32_t mask, uint8_t *shift, uint8_t *loss) {
+    if (!mask) {
+        *shift = 0;
+        *loss = 8;
+        return;
+    }
+    int tz = __builtin_ctz(mask);
+    int bits = __builtin_popcount(mask);
+    *shift = (uint8_t)tz;
+    *loss = (uint8_t)(bits >= 8 ? 0 : (8 - bits));
+}
+
+static void bg3_sdl_init_pixel_format(Bg3SDLPixelFormat *f, int depth,
+                                      uint32_t rmask, uint32_t gmask,
+                                      uint32_t bmask, uint32_t amask) {
+    if (depth <= 0) depth = 32;
+    if (rmask == 0 && gmask == 0 && bmask == 0 && amask == 0 && depth == 32) {
+        rmask = 0x000000FFu;
+        gmask = 0x0000FF00u;
+        bmask = 0x00FF0000u;
+        amask = 0xFF000000u;
+    }
+    memset(f, 0, sizeof(*f));
+    f->format = (rmask == 0x000000FFu) ? 0x16462004u /* ABGR8888 */ : 0x16362004u /* ARGB8888 */;
+    f->BitsPerPixel = (uint8_t)depth;
+    f->BytesPerPixel = (uint8_t)((depth + 7) / 8);
+    f->Rmask = rmask;
+    f->Gmask = gmask;
+    f->Bmask = bmask;
+    f->Amask = amask;
+    bg3_sdl_mask_shift_loss(rmask, &f->Rshift, &f->Rloss);
+    bg3_sdl_mask_shift_loss(gmask, &f->Gshift, &f->Gloss);
+    bg3_sdl_mask_shift_loss(bmask, &f->Bshift, &f->Bloss);
+    bg3_sdl_mask_shift_loss(amask, &f->Ashift, &f->Aloss);
+    f->refcount = 1;
+}
+
 static int32_t shim_SDL_CreateRGBSurface(SeCpu *c) {
     int w = (int)SYSV_ARG1(c), h = (int)SYSV_ARG2(c), depth = (int)SYSV_ARG3(c);
-    Bg3SDLSurface *s = (Bg3SDLSurface *)calloc(1, sizeof(Bg3SDLSurface));
-    if (!s) return sysv_ret(c, 0);
-    s->w = w; s->h = h; s->pitch = w * ((depth + 7) / 8);
-    s->pixels = calloc(1, (size_t)(s->pitch > 0 && h > 0 ? s->pitch * h : 16));
+    uint32_t rmask = (uint32_t)SYSV_ARG4(c);
+    uint32_t gmask = (uint32_t)SYSV_ARG5(c);
+    uint32_t bmask = (uint32_t)sysv_stack_arg(c, 0);
+    uint32_t amask = (uint32_t)sysv_stack_arg(c, 1);
+    Bg3SDLSurfaceAlloc *sa = (Bg3SDLSurfaceAlloc *)calloc(1, sizeof(Bg3SDLSurfaceAlloc));
+    if (!sa) return sysv_ret(c, 0);
+    bg3_sdl_init_pixel_format(&sa->fmt, depth, rmask, gmask, bmask, amask);
+    Bg3SDLSurface *s = &sa->surf;
+    s->format = &sa->fmt;
+    s->w = w;
+    s->h = h;
+    s->pitch = (w > 0) ? (w * (int)sa->fmt.BytesPerPixel) : 0;
+    size_t nbytes = (s->pitch > 0 && h > 0 && (size_t)s->pitch <= (64u << 20) / (size_t)h)
+                        ? ((size_t)s->pitch * (size_t)h)
+                        : 16u;
+    s->pixels = calloc(1, nbytes);
+    if (!s->pixels) {
+        free(sa);
+        return sysv_ret(c, 0);
+    }
+    s->clip_rect.w = w;
+    s->clip_rect.h = h;
     s->refcount = 1;
     return sysv_ret(c, (uint64_t)(uintptr_t)s);
 }
 static int32_t shim_SDL_CreateRGBSurfaceFrom(SeCpu *c) {
     void *px = (void *)(uintptr_t)SYSV_ARG0(c);
-    int w = (int)SYSV_ARG1(c), h = (int)SYSV_ARG2(c), pitch = (int)SYSV_ARG4(c);
-    Bg3SDLSurface *s = (Bg3SDLSurface *)calloc(1, sizeof(Bg3SDLSurface));
-    if (!s) return sysv_ret(c, 0);
-    s->w = w; s->h = h; s->pitch = pitch; s->pixels = px; s->flags = 1; s->refcount = 1;
+    int w = (int)SYSV_ARG1(c), h = (int)SYSV_ARG2(c), depth = (int)SYSV_ARG3(c);
+    int pitch = (int)SYSV_ARG4(c);
+    uint32_t rmask = (uint32_t)SYSV_ARG5(c);
+    uint32_t gmask = (uint32_t)sysv_stack_arg(c, 0);
+    uint32_t bmask = (uint32_t)sysv_stack_arg(c, 1);
+    uint32_t amask = (uint32_t)sysv_stack_arg(c, 2);
+    Bg3SDLSurfaceAlloc *sa = (Bg3SDLSurfaceAlloc *)calloc(1, sizeof(Bg3SDLSurfaceAlloc));
+    if (!sa) return sysv_ret(c, 0);
+    bg3_sdl_init_pixel_format(&sa->fmt, depth, rmask, gmask, bmask, amask);
+    Bg3SDLSurface *s = &sa->surf;
+    s->format = &sa->fmt;
+    s->w = w;
+    s->h = h;
+    s->pitch = (pitch > 0) ? pitch : ((w > 0) ? (w * (int)sa->fmt.BytesPerPixel) : 0);
+    s->pixels = px;
+    s->flags = 1; /* SDL_PREALLOC */
+    s->clip_rect.w = w;
+    s->clip_rect.h = h;
+    s->refcount = 1;
     return sysv_ret(c, (uint64_t)(uintptr_t)s);
 }
 static int32_t shim_SDL_FreeSurface(SeCpu *c) {
     Bg3SDLSurface *s = (Bg3SDLSurface *)(uintptr_t)SYSV_ARG0(c);
     if (s) {
+        if (--s->refcount > 0) return sysv_ret_void(c);
         if ((s->flags & 1) == 0) free(s->pixels);
         free(s);
     }
     return sysv_ret_void(c);
 }
 static int32_t shim_SDL_SetSurfaceBlendMode(SeCpu *c) { return sysv_ret(c, 0); }
-static int32_t shim_SDL_UpperBlitScaled(SeCpu *c) { return sysv_ret(c, 0); }
+static int32_t shim_SDL_UpperBlitScaled(SeCpu *c) {
+    const Bg3SDLSurface *src = (const Bg3SDLSurface *)(uintptr_t)SYSV_ARG0(c);
+    const Bg3SDLRect *srcrect = (const Bg3SDLRect *)(uintptr_t)SYSV_ARG1(c);
+    Bg3SDLSurface *dst = (Bg3SDLSurface *)(uintptr_t)SYSV_ARG2(c);
+    const Bg3SDLRect *dstrect = (const Bg3SDLRect *)(uintptr_t)SYSV_ARG3(c);
+    if (!src || !dst || !src->pixels || !dst->pixels || !src->format || !dst->format) {
+        return sysv_ret(c, 0);
+    }
+    int bpp = (int)src->format->BytesPerPixel;
+    if (bpp != 4 || (int)dst->format->BytesPerPixel != 4) return sysv_ret(c, 0);
+    int sx = srcrect ? srcrect->x : 0;
+    int sy = srcrect ? srcrect->y : 0;
+    int sw = srcrect ? srcrect->w : src->w;
+    int sh = srcrect ? srcrect->h : src->h;
+    int dx = dstrect ? dstrect->x : 0;
+    int dy = dstrect ? dstrect->y : 0;
+    int dw = dstrect ? dstrect->w : dst->w;
+    int dh = dstrect ? dstrect->h : dst->h;
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return sysv_ret(c, 0);
+    const uint8_t *sp = (const uint8_t *)src->pixels;
+    uint8_t *dp = (uint8_t *)dst->pixels;
+    for (int y = 0; y < dh; y++) {
+        int ty = dy + y;
+        int oy = sy + (y * sh) / dh;
+        if (ty < 0 || ty >= dst->h || oy < 0 || oy >= src->h) continue;
+        const uint32_t *srow = (const uint32_t *)(sp + (size_t)oy * (size_t)src->pitch);
+        uint32_t *drow = (uint32_t *)(dp + (size_t)ty * (size_t)dst->pitch);
+        for (int x = 0; x < dw; x++) {
+            int tx = dx + x;
+            int ox = sx + (x * sw) / dw;
+            if (tx < 0 || tx >= dst->w || ox < 0 || ox >= src->w) continue;
+            drow[tx] = srow[ox];
+        }
+    }
+    return sysv_ret(c, 0);
+}
 
 static int32_t shim_SDL_StartTextInput(SeCpu *c) { g_text_input = 1; return sysv_ret_void(c); }
 static int32_t shim_SDL_StopTextInput(SeCpu *c) { g_text_input = 0; return sysv_ret_void(c); }
