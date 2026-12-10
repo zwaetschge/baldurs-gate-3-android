@@ -2,6 +2,13 @@
 
 All notable changes to **Baldur's Gate 3 for Android (Clean-Room Lazy JIT & Self-Build AOT)** will be documented in this file.
 
+## [0.2.21] - 2026-12-10
+
+### Fixed (Intro / Title Screen Flicker Regression from v0.2.20)
+- **Disabled Temporal Shadow Amortization (`BG3_SHAD=0`) and Restored `TripleBuffering=0` (`Bg3Activity.java`, `SaveManager.java`):**
+  - Re-enabling `BG3_SHAD=1|2` in `v0.2.20` caused shadow flickering during moving camera pans (intro sequence, title screen, and in-game camera rotation) because skipped shadow cascades reuse the prior frame's depth map against the updated frame's projection matrix.
+  - Restored `BG3_SHAD=0` and `TripleBuffering=0` across all presets for 100% flicker-free intro, title screen, and gameplay while keeping all flicker-free `v0.2.20` gains: `big.LITTLE` all-core `WT/Low` loading (30–47% faster boot & Act 3 loads), `WorkerThreadScheduler` fast-core pinning, low-syscall `bg3_smart_yield()` (2.5–3.5× fewer `sched_yield` syscalls / cooler operation), and 6-frame `BG3_VT_AMORT`.
+
 ## [0.2.20] - 2026-12-10
 
 ### Performance (Act 3 Shadow Amortization, big.LITTLE Loading/Scheduler & Thermal Efficiency)
