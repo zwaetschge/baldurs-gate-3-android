@@ -123,7 +123,9 @@ public class Bg3Activity extends Activity implements SurfaceHolder.Callback {
         root.addView(surfaceView, svLp);
 
         padView = new PadView(this);
-        if (hasPhysicalGamepad()) {
+        int padMode = prefs.getInt(Launcher.PREF_PAD_MODE, 0);
+        padView.setPadMode(padMode);
+        if (padMode == 0 && hasPhysicalGamepad()) {
             padView.hideForHardwarePad();
         }
         root.addView(padView, new FrameLayout.LayoutParams(

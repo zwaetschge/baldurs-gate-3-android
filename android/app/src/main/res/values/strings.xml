@@ -41,6 +41,14 @@
     <string name="btn_import_driver">Import Driver (.zip/.so)</string>
     <string name="btn_remove_driver">Remove (%1$s)</string>
     <string name="btn_swap_rb">Blue Tint Fix (R↔B): %1$s</string>
+    <string name="btn_pad_mode">Touch Controller: %1$s</string>
+    <string name="pad_mode_auto">Auto</string>
+    <string name="pad_mode_on">Always On</string>
+    <string name="pad_mode_off">Off</string>
+    <string name="pad_edit">Layout</string>
+    <string name="pad_done">Done</string>
+    <string name="pad_reset">Reset</string>
+    <string name="pad_edit_hint">Drag controls to move · Tap Done to save</string>
     <string name="state_on">On</string>
     <string name="state_off">Off</string>
     <string name="drv_importing">Importing custom Vulkan driver …</string>

@@ -27,6 +27,7 @@ public class Launcher extends Activity {
     public static final String PREF_ASPECT_MODE = "aspect_mode"; // 0=native_fullscreen, 1=stretch_16_9, 2=fit_16_9
     public static final String PREF_PERF_PRESET = "perf_preset"; // 0=60fps, 1=balanced, 2=custom, 3=native_no_fsr
     public static final String PREF_SWAP_RB = "swap_rb"; // boolean: fix blue tint (R<->B channel swap on Turnip/Android 13)
+    public static final String PREF_PAD_MODE = "pad_mode"; // 0=Auto, 1=Always On, 2=Off
     private static final int REQ_FOLDER = 1001;
     private static final int REQ_ZIP = 1002;
     private static final int REQ_DRIVER = 1003;
@@ -48,6 +49,7 @@ public class Launcher extends Activity {
     private Button importDrvBtn;
     private Button removeDrvBtn;
     private Button swapRbBtn;
+    private Button padModeBtn;
     private Button copyLogBtn;
     private Button exportLogBtn;
     private CustomDriverManager customDrivers;
@@ -287,6 +289,10 @@ public class Launcher extends Activity {
         aspectBtn.setOnClickListener(v -> cycleAspectMode());
         dispRow.addView(aspectBtn);
 
+        padModeBtn = makeButton("", "#2B2936");
+        padModeBtn.setOnClickListener(v -> cyclePadMode());
+        dispRow.addView(padModeBtn);
+
         android.widget.HorizontalScrollView perfScroll = new android.widget.HorizontalScrollView(this);
         perfScroll.setHorizontalScrollBarEnabled(true);
         LinearLayout perfRow = new LinearLayout(this);
@@ -339,6 +345,7 @@ public class Launcher extends Activity {
 
         updateDriverControls();
         updateSwapRbButton();
+        updatePadModeButton();
         updatePresetButton();
         updateAspectButton();
 
@@ -406,6 +413,25 @@ public class Launcher extends Activity {
         boolean next = !prefs.getBoolean(PREF_SWAP_RB, false);
         prefs.edit().putBoolean(PREF_SWAP_RB, next).apply();
         updateSwapRbButton();
+    }
+
+    private void updatePadModeButton() {
+        if (padModeBtn == null) return;
+        int mode = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PREF_PAD_MODE, 0);
+        String label;
+        if (mode == 1) label = getString(R.string.pad_mode_on);
+        else if (mode == 2) label = getString(R.string.pad_mode_off);
+        else label = getString(R.string.pad_mode_auto);
+        padModeBtn.setText(getString(R.string.btn_pad_mode, label));
+        padModeBtn.setBackgroundColor(Color.parseColor(mode == 2 ? "#422C2C" : (mode == 1 ? "#263B52" : "#2B2936")));
+    }
+
+    private void cyclePadMode() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int cur = prefs.getInt(PREF_PAD_MODE, 0);
+        int next = (cur + 1) % 3;
+        prefs.edit().putInt(PREF_PAD_MODE, next).apply();
+        updatePadModeButton();
     }
 
     private void updatePresetButton() {

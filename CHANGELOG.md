@@ -2,6 +2,16 @@
 
 All notable changes to **Baldur's Gate 3 for Android (Clean-Room Lazy JIT & Self-Build AOT)** will be documented in this file.
 
+## [0.2.17] - 2026-12-10
+
+### Added (Full Virtual Touch Controller, L1/L2/R1/R2, Layout Editor & Visibility Toggle — Issue #5)
+- **Touch Controller Mode Toggle in Launcher (`Launcher.java`, `Bg3Activity.java`, EN+DE localized):**
+  - Added **Touch Controller: Auto / Always On / Off** button directly on the main display row so touch-mouse / external-controller players can hide the virtual overlay completely (`Off`) or force it visible (`Always On`).
+- **Complete Multi-Touch Virtual Controller & In-Game Layout Editor (`PadView.java`):**
+  - Added **`L1`, `L2`, `R1`, `R2`** shoulder & trigger buttons (enabling settings tab switching, radial menus, and combat actions), **Right Stick** (camera rotation/zoom) alongside **Left Stick** (both with responsive floating touch origin), **D-Pad** (Jump / Stealth / Target cycling), **`L3` / `R3`**, and **`BACK` / `MENU`** pills.
+  - True per-pointer multi-touch tracking prevents stuck buttons when thumbs slide off and passes taps on empty screen space straight through to BG3 touch-mouse input.
+  - Built-in **Layout Edit Mode** (`Layout` / `Done` / `Reset` pills at top center): drag any button or stick cluster anywhere on screen, persisted automatically across sessions.
+
 ## [0.2.16] - 2026-12-10
 
 ### Fixed (Handheld Sleep / Suspend & Resume Support — Issue #4)

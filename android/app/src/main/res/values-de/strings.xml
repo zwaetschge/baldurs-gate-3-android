@@ -41,6 +41,14 @@
     <string name="btn_import_driver">Treiber importieren (.zip/.so)</string>
     <string name="btn_remove_driver">Entfernen (%1$s)</string>
     <string name="btn_swap_rb">Blaustich-Fix (R↔B): %1$s</string>
+    <string name="btn_pad_mode">Touch-Controller: %1$s</string>
+    <string name="pad_mode_auto">Auto</string>
+    <string name="pad_mode_on">Immer an</string>
+    <string name="pad_mode_off">Aus</string>
+    <string name="pad_edit">Layout</string>
+    <string name="pad_done">Fertig</string>
+    <string name="pad_reset">Reset</string>
+    <string name="pad_edit_hint">Steuerung ziehen · Fertig zum Speichern</string>
     <string name="state_on">An</string>
     <string name="state_off">Aus</string>
     <string name="drv_importing">Benutzerdefinierter Vulkan-Treiber wird importiert …</string>
