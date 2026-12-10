@@ -2,6 +2,13 @@
 
 All notable changes to **Baldur's Gate 3 for Android (Clean-Room Lazy JIT & Self-Build AOT)** will be documented in this file.
 
+## [0.2.24] - 2026-12-10
+
+### Fixed (Rapid Shadow Flashing With `Fast Shadows (FPS): On` — Issue #9)
+- **Synchronized `LOAD_OP_CLEAR` & `LOAD_OP_LOAD` Sun Shadow Cascade Schedules (`runtime/src/vk_bridge.c`):**
+  - Previously, when **`Fast Shadows (FPS): On`** (`BG3_SHAD=2`) was enabled on `<= 9.5 GB` devices, the near sun cascade (`k=0`) ran `LOAD_OP_CLEAR` every frame while its paired `LOAD_OP_LOAD` dynamic-shadow pass skipped 2 of 3 frames (and mid/far cascades `k>=1` used a mismatched modulo offset), causing character/tree/building shadows to flash on and off rapidly even while standing still.
+  - Near sun cascade (`k=0`) now always runs both `LOAD_OP_CLEAR` and `LOAD_OP_LOAD` every frame, and mid/far cascades (`k>=1`) synchronize their `LOAD_OP_CLEAR` and `LOAD_OP_LOAD` passes 1:1 on the exact same frame — keeping the full `+5–10 FPS` GPU boost with stable shadows.
+
 ## [0.2.23] - 2026-12-10
 
 ### Fixed & Added (8 GB Act 3 Streaming Headroom, Opt-In Fast Shadows FPS Boost & In-Game Virtual Controller Customization — Issues #9, #6, #5)

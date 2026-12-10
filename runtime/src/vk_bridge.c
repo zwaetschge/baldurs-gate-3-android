@@ -2836,10 +2836,24 @@ static void vk_opt_apply_rp_policies(VkCommandBuffer cb, const VkRenderPassBegin
                     if (cbi) cbi->skip_draws = 1;
                     return;
                 }
-            } else if (sm >= 2 && rpi->load_ops[0] == VK_ATTACHMENT_LOAD_OP_LOAD) {
+            } else if (rpi->load_ops[0] == VK_ATTACHMENT_LOAD_OP_LOAD) {
+                /* Must match LOAD_OP_CLEAR schedule 1:1 per cascade index k!
+                 * Never skip near cascade (k==0), otherwise LOAD_OP_CLEAR wipes dynamic shadows
+                 * while LOAD_OP_LOAD skips redrawing them -> rapid constant shadow flashing (#9). */
                 uint32_t k = __atomic_fetch_add(&g_frame_shad_ls_idx, 1, __ATOMIC_RELAXED);
-                uint64_t mod = (sm >= 3) ? 4ULL : 3ULL;
-                int skip = (((fidx + k) % mod) != 0);
+                int skip = 0;
+                if (sm == 1) {
+                    if (k >= 2 && ((fidx + k) & 1ULL) != 0) skip = 1;
+                } else if (sm == 2) {
+                    if (k == 1 && (fidx % 3ULL) != 0) skip = 1;
+                    else if (k == 2 && (fidx % 3ULL) != 1) skip = 1;
+                    else if (k >= 3 && (fidx % 3ULL) != 2) skip = 1;
+                } else {
+                    if (k == 0 && (fidx & 1ULL) != 0) skip = 1;
+                    else if (k == 1 && (fidx & 3ULL) != 1) skip = 1;
+                    else if (k == 2 && (fidx & 3ULL) != 3) skip = 1;
+                    else if (k >= 3 && (fidx & 7ULL) != 5) skip = 1;
+                }
                 if (skip) {
                     if (cbi) cbi->skip_draws = 1;
                     return;
