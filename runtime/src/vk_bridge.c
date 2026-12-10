@@ -2873,8 +2873,8 @@ static void vk_opt_apply_rp_policies(VkCommandBuffer cb, const VkRenderPassBegin
         return;
     }
 
-    /* 2b. Skip opaque Depth Prepass draws on Adreno LRZ (opt-in BG3_NO_ZPRE>=1 only) */
-    if (vk_no_zpre_enabled() && fidx >= 12 && w >= 1280 && h >= 720 &&
+    /* 2b. Skip opaque Depth Prepass draws on Adreno LRZ (opt-in BG3_NO_ZPRE>=1; works from 720p FSR up) */
+    if (vk_no_zpre_enabled() && fidx >= 12 && w >= 512 && h >= 288 &&
         att_cnt == 1 && f0 == VK_FORMAT_D24_UNORM_S8_UINT &&
         rpi->load_ops[0] == VK_ATTACHMENT_LOAD_OP_LOAD) {
         if (cbi) cbi->in_zpre_rp = 1;
@@ -3146,7 +3146,7 @@ static void vk_fast_CmdDispatch(VkCommandBuffer cb, uint32_t gx, uint32_t gy, ui
         }
         int vt_m = vk_vt_amort_enabled();
         if (__builtin_expect(vt_m > 0 && cbi && cbi->is_vt_cpipe && gx >= 32 && gy >= 18 && gz == 1, 0)) {
-            uint64_t vt_per = (vt_m >= 2) ? (uint64_t)vt_m : 3ULL;
+            uint64_t vt_per = (vt_m >= 2) ? (uint64_t)vt_m : 6ULL;
             if ((fidx % vt_per) != 0) return;
         }
         if (__builtin_expect(cbi && cbi->cur_cpipe && vk_cp_opt_active(), 0)) {
@@ -4446,6 +4446,17 @@ static int32_t vk_custom_DestroySwapchainKHR(SeCpu *c, void *ctx) {
     return sysv_ret_void(c);
 }
 
+static int32_t vk_custom_WaitSemaphores(SeCpu *c, void *ctx) {
+    PFN_vkWaitSemaphores fn = (PFN_vkWaitSemaphores)ctx;
+    uint64_t t0 = vk_now_ns();
+    VkResult r = fn((VkDevice)(uintptr_t)SYSV_ARG0(c),
+                    (const VkSemaphoreWaitInfo *)(uintptr_t)SYSV_ARG1(c),
+                    (uint64_t)SYSV_ARG2(c));
+    uint64_t dt = vk_now_ns() - t0;
+    if (dt > 50000ULL) __atomic_fetch_add(&g_vk_fence_acc_ns, dt, __ATOMIC_RELAXED);
+    return sysv_ret(c, (uint64_t)(int64_t)r);
+}
+
 static int32_t vk_custom_AcquireNextImageKHR(SeCpu *c, void *ctx) {
     PFN_vkAcquireNextImageKHR fn = (PFN_vkAcquireNextImageKHR)ctx;
 #ifdef __ANDROID__
@@ -4970,6 +4981,9 @@ static uint64_t wrap_vk_symbol(const char *name, void *host_fn) {
         va = bg3_register_trampoline_ctx(tname, vk_custom_CreateSwapchainKHR, host_fn);
     } else if (strcmp(name, "vkDestroySwapchainKHR") == 0) {
         va = bg3_register_trampoline_ctx(tname, vk_custom_DestroySwapchainKHR, host_fn);
+    } else if (strcmp(name, "vkWaitSemaphores") == 0 ||
+               strcmp(name, "vkWaitSemaphoresKHR") == 0) {
+        va = bg3_register_trampoline_ctx(tname, vk_custom_WaitSemaphores, host_fn);
     } else if (strcmp(name, "vkAcquireNextImageKHR") == 0) {
         va = bg3_register_trampoline_ctx(tname, vk_custom_AcquireNextImageKHR, host_fn);
     } else if (strcmp(name, "vkAcquireNextImage2KHR") == 0) {

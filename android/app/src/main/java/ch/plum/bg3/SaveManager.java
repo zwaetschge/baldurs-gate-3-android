@@ -159,7 +159,7 @@ public final class SaveManager {
             putInt(entries, "CASEnabled", 0);
             putFloat(entries, "CASSharpness", 0.65f);
             putFloat(entries, "UpscaleSharpness", 0.65f);
-            putInt(entries, "TripleBuffering", 0);
+            putInt(entries, "TripleBuffering", 1);
             if (lowRam) {
                 /* On 8 GB handhelds/tablets (e.g. Retroid Pocket 6 SD 8 Gen 2, Tab S8 Ultra SD 8 Gen 1),
                  * FSR 2.2 + its mandatory Velocity pass cost ~7.8 ms GPU + ~100 animated NPC draws/frame
@@ -199,7 +199,7 @@ public final class SaveManager {
             putInt(entries, "AntiAliasing", 2);         // TAA (smooth edges, no pixel shimmer)
             putInt(entries, "CASEnabled", 1);
             putFloat(entries, "CASSharpness", 0.55f);
-            putInt(entries, "TripleBuffering", 0);
+            putInt(entries, "TripleBuffering", 1);
             putInt(entries, "ResolutionUpscaleType", 0); // 100% Native resolution, no FSR upscaling
         } else if (preset == PRESET_BALANCED) {
             // High-detail balanced preset: FSR 2.2 Ultra Quality (4 = 1.2x / 83% = 1600x900 at 1080p) + RCAS.
@@ -224,7 +224,7 @@ public final class SaveManager {
             putInt(entries, "CASEnabled", 0);
             putFloat(entries, "CASSharpness", 0.55f);
             putFloat(entries, "UpscaleSharpness", 0.55f);
-            putInt(entries, "TripleBuffering", 0);
+            putInt(entries, "TripleBuffering", 1);
             putInt(entries, "ResolutionUpscaleType", 2); // FSR 2.2
             putInt(entries, "FSR2Mode", 4);              // 4=Ultra Quality (83% / 1.2x)
         }
@@ -266,7 +266,7 @@ public final class SaveManager {
         }
     }
 
-    private static boolean isLowRamDevice(Context ctx) {
+    public static boolean isLowRamDevice(Context ctx) {
         try {
             ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
             if (am != null) {

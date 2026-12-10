@@ -287,7 +287,7 @@ static void pin_tid_to_fast_cores(pid_t tid) {
     (void)sched_setaffinity(tid, sizeof(set), &set);
 }
 
-static void pin_tid_to_little_cores(pid_t tid) {
+static void __attribute__((unused)) pin_tid_to_little_cores(pid_t tid) {
     init_cpu_topology_once();
     if (!g_topo_is_big_little || g_topo_nfast >= g_topo_ncpu) {
         cpu_set_t set;
@@ -350,19 +350,24 @@ static void pin_guest_thread_by_name(pthread_t pt, const char *nm) {
 
     if (g_topo_is_big_little) {
         /* Heterogeneous big.LITTLE SoC (SD 8 Gen 1/2/3, Dimensity, Exynos):
-         * Keep ALL frame-critical threads (GameThread, ServerWorker, WT/High/WT_*) on the
-         * Prime+Big cluster (never on Cortex-A510 LITTLE cores, which stall fork-join frame
-         * barriers by 3-4x!), and relegate background/low-priority threads to LITTLE cores. */
+         * Keep ALL frame-critical threads (GameThread, ServerWorker, WT/High/WT_*, and
+         * WorkerThreadScheduler which dispatches every WT/High job wave) on the Prime+Big
+         * cluster so fork-join barriers never stall on in-order Cortex-A510 LITTLE cores.
+         * Background workers (WT/Low, TextureStreamer, GPUDevice) stay eligible for all
+         * CPUs at lower CFS priority (nice +8): during boot & Act 3 level loading (when
+         * WT/High is idle) they run 2-3x faster across Prime+Big+LITTLE (keeping thermal
+         * soak short!), while during gameplay CFS naturally runs them on idle LITTLE cores
+         * without preempting nice -10 frame-critical threads. */
         if (strncmp(nm, "ServerWorker", 12) == 0 ||
             strcmp(nm, "GameThread") == 0 ||
-            strncmp(nm, "WT/High/WT_", 11) == 0) {
+            strncmp(nm, "WT/High/WT_", 11) == 0 ||
+            strncmp(nm, "WorkerThreadSch", 15) == 0) {
             pin_tid_to_fast_cores(tid);
             if (is_self) tls_is_critical_thread = 1;
-        } else if (strncmp(nm, "WorkerThreadSch", 15) == 0 ||
-                   strncmp(nm, "WT/Low/", 7) == 0 ||
+        } else if (strncmp(nm, "WT/Low/", 7) == 0 ||
                    strncmp(nm, "TextureStreamer", 15) == 0 ||
                    strncmp(nm, "GPUDevice", 9) == 0) {
-            pin_tid_to_little_cores(tid);
+            reset_tid_to_all_cpus(tid);
             if (is_self) tls_is_critical_thread = 0;
         } else {
             /* Async I/O & LoadPsoCache use all cores for fast level loading. */
@@ -602,7 +607,9 @@ void bg3_smart_yield(void) {
         if (strcmp(comm, "GameThread") == 0 ||
             strncmp(comm, "ServerWorker", 12) == 0 ||
             strncmp(comm, "WT/High/", 8) == 0 ||
-            strcmp(comm, "ch.plum.bg3") == 0) {
+            strncmp(comm, "WorkerThreadSch", 15) == 0 ||
+            strncmp(comm, "ch.plum.bg3", 11) == 0 ||
+            strncmp(comm, "h.plum.bg3", 10) == 0) {
             tls_is_critical_thread = 1;
         } else if (comm[0] != '\0') {
             tls_is_critical_thread = 0;
@@ -615,11 +622,11 @@ void bg3_smart_yield(void) {
      *   avoiding 60-100 us hrtimer wake penalties on short Act 3 fork-join job barriers.
      * - Background threads (WorkerThreadScheduler / WT/Low): 150 us cool WFI idle. */
     if (tls_is_critical_thread) {
-        if (s <= 24) {
+        if (s <= 16) {
 #if defined(__aarch64__)
             __asm__ volatile("yield" ::: "memory");
 #endif
-        } else if (s <= 96) {
+        } else if (s <= 24) {
             if ((s & 1u) == 0u) {
                 sched_yield();
             } else {
@@ -627,12 +634,12 @@ void bg3_smart_yield(void) {
                 __asm__ volatile("yield" ::: "memory");
 #endif
             }
-        } else if (s <= 220) {
-            struct timespec req = { 0, 10000 }; /* 10 us ultra-low-latency micro-nap */
+        } else if (s <= 40) {
+            struct timespec req = { 0, 25000 }; /* 25 us low-latency micro-nap */
             nanosleep(&req, NULL);
             tls_last_tick = bg3_read_ticks();
         } else {
-            struct timespec req = { 0, 50000 }; /* 50 us cool idle backoff */
+            struct timespec req = { 0, 150000 }; /* 150 us cool WFI idle (cuts 100%sys hrtimer heat) */
             nanosleep(&req, NULL);
             tls_last_tick = bg3_read_ticks();
         }

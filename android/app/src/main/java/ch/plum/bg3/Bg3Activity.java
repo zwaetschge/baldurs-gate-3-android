@@ -91,6 +91,8 @@ public class Bg3Activity extends Activity implements SurfaceHolder.Callback {
         nativeSetEnv("BG3_PRESENT_MODE", "fifo");
         nativeSetEnv("BG3_CVRS", "0");
         nativeSetEnv("BG3_FAST_DITHER", "0");
+        nativeSetEnv("BG3_SHAD", preset == SaveManager.PRESET_PERF_60
+                ? (SaveManager.isLowRamDevice(this) ? "2" : "1") : "0");
         nativeSetEnv("BG3_FPS_CAP", preset == SaveManager.PRESET_CUSTOM ? "0" : "60");
         nativeSetEnv("BG3_STEAMDECK", preset == SaveManager.PRESET_CUSTOM ? "1" : "0");
         nativeSetEnv("BG3_SWAP_RB", prefs.getBoolean(Launcher.PREF_SWAP_RB, false) ? "1" : "0");

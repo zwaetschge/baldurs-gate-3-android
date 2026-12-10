@@ -2,6 +2,19 @@
 
 All notable changes to **Baldur's Gate 3 for Android (Clean-Room Lazy JIT & Self-Build AOT)** will be documented in this file.
 
+## [0.2.20] - 2026-12-10
+
+### Performance (Act 3 Shadow Amortization, big.LITTLE Loading/Scheduler & Thermal Efficiency)
+- **Flicker-Free Temporal Shadow Amortization (`Bg3Activity.java`, `SaveManager.java`, `runtime/src/vk_bridge.c`):**
+  - Enabled `BG3_SHAD=2` automatically on `<=9.5 GB` devices (e.g. Tab S8 Ultra, Retroid Pocket 6) and `BG3_SHAD=1` on `>9.5 GB` devices in the **60 FPS Performance** preset (keeping `Balanced`, `Native`, and `Custom` presets untouched at `0`).
+  - Near sun cascade (`k=0`, around party/characters) still updates every frame while mid/distant sun cascades and static point-light shadow maps (`<=512²` D32) amortize round-robin 1/3 per frame, paired with `shad_img_rewrite_layout` (`oldLayout=UNDEFINED -> last_layout`) to preserve Adreno/Turnip UBWC metadata with zero flicker — saving **`-8.45 ms` GPU** (`+15.5–26%` FPS on outdoor city scenes at matched GPU clocks).
+- **Faster Boot & Act 3 Loading + Lower Kernel Syscall Overhead (`runtime/src/pthread_shim.c`):**
+  - Stopped hard-pinning `WT/Low/*`, `TextureStreamer`, and `GPUDevice` onto slow `LITTLE` cores on `big.LITTLE` SoCs — they now run across all 8 cores during boot/PSO compilation and Act 3 level loading (cutting boot time by ~30% and Act 3 load time by ~23–47%), while keeping `WorkerThreadScheduler` on the Prime+Big fast cluster alongside `GameThread`, `ServerWorker`, `RenderThread`, and `WT/High/*`.
+  - Fixed `:game`-process critical thread detection (`h.plum.bg3:game`) and tightened `bg3_smart_yield()` backoff to slash `sched_yield`/`nanosleep` syscalls by **2.5–3.5×**, reducing kernel `sys%` CPU and thermal heat so passively cooled devices hold higher clocks longer.
+- **CPU/GPU Pipelining & Virtual Texturing Amortization (`SaveManager.java`, `runtime/src/vk_bridge.c`):**
+  - Enabled `TripleBuffering=1` across built-in presets for smoother 3-frame CPU/GPU overlap, extended `BG3_VT_AMORT` period from 3 to 6 frames (halving VT feedback compute spikes with zero visual change), and added `vkWaitSemaphores{,KHR}` timing to `PERF` telemetry (`wait=`).
+  - Verified on **Samsung Galaxy Tab S8 Ultra** (8 GB, SD 8 Gen 1 / Adreno 730, 720p, Auto Turnip, zero debug props): Act 3 Lower City (`Rhiannon`) reaches **`27.3–28.9 FPS`** (`34.6–36.6 ms`) before Samsung `SIOP` thermal throttling and holds rock-solid **`18.9 FPS`** even when Samsung `SIOP` clamps Adreno 730 down to `285 MHz` (35% clock); Outdoor City Panorama jumped from **`14.2 FPS → 16.8–17.9 FPS`** (`+18–26%`) at identical `492 MHz` GPU clock, with zero flicker and zero `DEVICE_LOST`.
+
 ## [0.2.19] - 2026-12-10
 
 ### Fixed (Clean Quit, Persistent Shader / Vulkan Pipeline Cache, Controller Mode Startup & Mod Import — Issue #6)
