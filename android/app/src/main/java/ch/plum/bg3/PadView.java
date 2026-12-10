@@ -4,10 +4,12 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.view.MotionEvent;
 import android.view.View;
+import java.util.Locale;
 
 /**
  * Full translucent virtual gamepad overlay for Baldur's Gate 3:
@@ -80,12 +82,20 @@ public class PadView extends View {
     private static final int ACT_RESET  = 105;
     /* 0..14 map directly to SDL_GameControllerButton indices! */
 
+    private static final float[] SCALE_STEPS = { 0.80f, 1.00f, 1.20f, 1.40f };
+    private static final float[] OPACITY_STEPS = { 0.30f, 0.50f, 0.75f, 1.00f };
+    private static final float[] ZONE_STEPS = { 1.0f, 1.5f, 2.0f, 2.5f };
+
     private final float[] grpNx = new float[GRP_COUNT];
     private final float[] grpNy = new float[GRP_COUNT];
 
     private int padMode = MODE_AUTO;
     private boolean hiddenByHardware = false;
     private boolean editMode = false;
+    private boolean touchMouseEnabled = true;
+    private float padScale = 1.0f;
+    private float padOpacity = 1.0f;
+    private float stickZoneMul = 1.0f;
     private int dragPtr = -1;
     private int dragGrp = -1;
 
@@ -94,10 +104,20 @@ public class PadView extends View {
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillActivePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint editPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint zonePreviewPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint panelFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint panelActivePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint panelTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bannerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint smallTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF tmpRect = new RectF();
+    private final RectF rcDone = new RectF();
+    private final RectF rcReset = new RectF();
+    private final RectF rcTouchMouse = new RectF();
+    private final RectF rcSize = new RectF();
+    private final RectF rcOpacity = new RectF();
+    private final RectF rcZone = new RectF();
 
     /* Per-pointer tracking for multi-touch safety. */
     private static final int MAX_PTRS = 16;
@@ -120,6 +140,8 @@ public class PadView extends View {
     private final String strDone;
     private final String strReset;
     private final String strEditHint;
+    private final String strOn;
+    private final String strOff;
 
     public PadView(Context ctx) {
         super(ctx);
@@ -141,6 +163,21 @@ public class PadView extends View {
         editPaint.setStrokeWidth(3.5f);
         editPaint.setColor(Color.argb(220, 110, 200, 255));
 
+        zonePreviewPaint.setStyle(Paint.Style.STROKE);
+        zonePreviewPaint.setStrokeWidth(2.5f);
+        zonePreviewPaint.setColor(Color.argb(150, 110, 215, 255));
+        zonePreviewPaint.setPathEffect(new DashPathEffect(new float[] { 12f, 10f }, 0f));
+
+        panelFillPaint.setStyle(Paint.Style.FILL);
+        panelFillPaint.setColor(Color.argb(215, 22, 26, 38));
+
+        panelActivePaint.setStyle(Paint.Style.FILL);
+        panelActivePaint.setColor(Color.argb(220, 42, 86, 124));
+
+        panelTextPaint.setColor(Color.argb(245, 245, 238, 220));
+        panelTextPaint.setTextAlign(Paint.Align.CENTER);
+        panelTextPaint.setTextSize(22f);
+
         bannerPaint.setStyle(Paint.Style.FILL);
         bannerPaint.setColor(Color.argb(190, 20, 24, 34));
 
@@ -156,8 +193,14 @@ public class PadView extends View {
         strDone = ctx.getString(R.string.pad_done);
         strReset = ctx.getString(R.string.pad_reset);
         strEditHint = ctx.getString(R.string.pad_edit_hint);
+        strOn = ctx.getString(R.string.state_on);
+        strOff = ctx.getString(R.string.state_off);
 
         loadLayout();
+    }
+
+    public boolean isTouchMouseEnabled() {
+        return touchMouseEnabled;
     }
 
     public void setPadMode(int mode) {
@@ -195,6 +238,10 @@ public class PadView extends View {
             grpNx[i] = clamp(sp.getFloat("pad_pos_" + GRP_KEYS[i] + "_x", DEF_NX[i]), 0.04f, 0.96f);
             grpNy[i] = clamp(sp.getFloat("pad_pos_" + GRP_KEYS[i] + "_y", DEF_NY[i]), 0.05f, 0.95f);
         }
+        padScale = clamp(sp.getFloat("pad_scale", 1.0f), 0.70f, 1.50f);
+        padOpacity = clamp(sp.getFloat("pad_opacity", 1.0f), 0.25f, 1.00f);
+        stickZoneMul = clamp(sp.getFloat("pad_stick_zone", 1.0f), 1.0f, 2.5f);
+        touchMouseEnabled = sp.getBoolean(Launcher.PREF_TOUCH_MOUSE, true);
     }
 
     private void saveLayout() {
@@ -203,14 +250,73 @@ public class PadView extends View {
             ed.putFloat("pad_pos_" + GRP_KEYS[i] + "_x", grpNx[i]);
             ed.putFloat("pad_pos_" + GRP_KEYS[i] + "_y", grpNy[i]);
         }
+        ed.putFloat("pad_scale", padScale);
+        ed.putFloat("pad_opacity", padOpacity);
+        ed.putFloat("pad_stick_zone", stickZoneMul);
+        ed.putBoolean(Launcher.PREF_TOUCH_MOUSE, touchMouseEnabled);
         ed.apply();
     }
 
     private void resetLayout() {
         System.arraycopy(DEF_NX, 0, grpNx, 0, GRP_COUNT);
         System.arraycopy(DEF_NY, 0, grpNy, 0, GRP_COUNT);
+        padScale = 1.0f;
+        padOpacity = 1.0f;
+        stickZoneMul = 1.0f;
         saveLayout();
         invalidate();
+    }
+
+    private static float nextStep(float cur, float[] steps) {
+        int best = 0;
+        float bestDiff = Float.MAX_VALUE;
+        for (int i = 0; i < steps.length; i++) {
+            float d = Math.abs(steps[i] - cur);
+            if (d < bestDiff) { bestDiff = d; best = i; }
+        }
+        return steps[(best + 1) % steps.length];
+    }
+
+    private void applyControlOpacity(float alphaScale) {
+        float a = clamp(alphaScale, 0.20f, 1.0f);
+        ringPaint.setAlpha(Math.round(125 * a));
+        ringActivePaint.setAlpha(Math.round(235 * a));
+        fillPaint.setAlpha(Math.round(65 * a));
+        fillActivePaint.setAlpha(Math.round(145 * a));
+        textPaint.setAlpha(Math.round(215 * a));
+        smallTextPaint.setAlpha(Math.round(215 * a));
+    }
+
+    private void computeEditPanelRects(int w, int h, float uiR) {
+        float ph = Math.max(36f, uiR * 0.44f);
+        float gap = Math.max(10f, uiR * 0.14f);
+        float row1Y = h * 0.145f;
+        float row2Y = row1Y + ph + gap;
+
+        /* Row 1: Done | Reset | Touch Mouse: On/Off */
+        float wDone = Math.max(104f, uiR * 1.10f);
+        float wReset = Math.max(104f, uiR * 1.10f);
+        float wTm = Math.max(210f, uiR * 2.45f);
+        float tot1 = wDone + wReset + wTm + gap * 2f;
+        float x1 = (w - tot1) * 0.5f;
+        rcDone.set(x1, row1Y, x1 + wDone, row1Y + ph);
+        rcReset.set(rcDone.right + gap, row1Y, rcDone.right + gap + wReset, row1Y + ph);
+        rcTouchMouse.set(rcReset.right + gap, row1Y, rcReset.right + gap + wTm, row1Y + ph);
+
+        /* Row 2: Size | Opacity | Stick Zone */
+        float wOpt = Math.max(155f, Math.min(uiR * 2.05f, (w * 0.88f - gap * 2f) / 3f));
+        float tot2 = wOpt * 3f + gap * 2f;
+        float x2 = (w - tot2) * 0.5f;
+        rcSize.set(x2, row2Y, x2 + wOpt, row2Y + ph);
+        rcOpacity.set(rcSize.right + gap, row2Y, rcSize.right + gap + wOpt, row2Y + ph);
+        rcZone.set(rcOpacity.right + gap, row2Y, rcOpacity.right + gap + wOpt, row2Y + ph);
+    }
+
+    private void drawPanelPill(Canvas c, RectF rc, String label, boolean active) {
+        float rad = rc.height() * 0.45f;
+        c.drawRoundRect(rc, rad, rad, active ? panelActivePaint : panelFillPaint);
+        c.drawRoundRect(rc, rad, rad, editPaint);
+        c.drawText(label, rc.centerX(), rc.centerY() + panelTextPaint.getTextSize() * 0.35f, panelTextPaint);
     }
 
     private static float clamp(float v, float lo, float hi) {
@@ -229,9 +335,18 @@ public class PadView extends View {
         if (!isOverlayActive()) return;
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
-        float r = baseRadius(w, h);
-        textPaint.setTextSize(Math.max(20f, r * 0.28f));
-        smallTextPaint.setTextSize(Math.max(16f, r * 0.20f));
+        float uiR = baseRadius(w, h);
+        float r = uiR * padScale;
+        textPaint.setTextSize(Math.max(18f, r * 0.28f));
+        smallTextPaint.setTextSize(Math.max(14f, r * 0.20f));
+        panelTextPaint.setTextSize(Math.max(16f, uiR * 0.19f));
+        applyControlOpacity(padOpacity);
+
+        /* Floating stick touch-zone preview rings while editing layout */
+        if (editMode) {
+            c.drawCircle(gx(GRP_LSTICK, w), gy(GRP_LSTICK, h), r * 1.32f * stickZoneMul, zonePreviewPaint);
+            c.drawCircle(gx(GRP_RSTICK, w), gy(GRP_RSTICK, h), r * 1.22f * stickZoneMul, zonePreviewPaint);
+        }
 
         /* Left & Right Sticks (show floating origin while touched) */
         drawStick(c, gx(GRP_LSTICK, w), gy(GRP_LSTICK, h), r, lStickPtr != -1, lOriginX, lOriginY, lDx, lDy, "L");
@@ -272,18 +387,33 @@ public class PadView extends View {
         drawPillBtn(c, gx(GRP_BACK, w), gy(GRP_BACK, h), mpw, mph, "BACK", (pressedBtnMask & (1 << 4)) != 0);
         drawPillBtn(c, gx(GRP_START, w), gy(GRP_START, h), mpw, mph, "MENU", (pressedBtnMask & (1 << 6)) != 0);
 
-        float editCx = w * 0.590f, editCy = h * 0.075f;
-        drawPillBtn(c, editCx, editCy, mpw, mph, editMode ? strDone : strEdit, editMode);
-        if (editMode) {
-            float resetCx = w * 0.680f;
-            drawPillBtn(c, resetCx, editCy, mpw, mph, strReset, false);
-            /* Hint banner */
-            float bw = Math.min(w * 0.65f, r * 5.2f);
-            float bh = r * 0.42f;
-            tmpRect.set(w * 0.5f - bw * 0.5f, h * 0.145f, w * 0.5f + bw * 0.5f, h * 0.145f + bh);
+        if (!editMode) {
+            float editCx = w * 0.590f, editCy = h * 0.075f;
+            float eW = uiR * 0.56f, eH = uiR * 0.27f;
+            drawPillBtn(c, editCx, editCy, eW, eH, strEdit, false);
+        } else {
+            computeEditPanelRects(w, h, uiR);
+            drawPanelPill(c, rcDone, strDone, true);
+            drawPanelPill(c, rcReset, strReset, false);
+            String tmLbl = getContext().getString(R.string.pad_touch_mouse, touchMouseEnabled ? strOn : strOff);
+            drawPanelPill(c, rcTouchMouse, tmLbl, touchMouseEnabled);
+
+            String szLbl = getContext().getString(R.string.pad_size, Math.round(padScale * 100f));
+            String opLbl = getContext().getString(R.string.pad_opacity, Math.round(padOpacity * 100f));
+            String znLbl = getContext().getString(R.string.pad_stick_zone,
+                    String.format(Locale.US, "%.1f×", stickZoneMul));
+            drawPanelPill(c, rcSize, szLbl, false);
+            drawPanelPill(c, rcOpacity, opLbl, false);
+            drawPanelPill(c, rcZone, znLbl, false);
+
+            /* Hint banner below the 2-row control bar */
+            float bw = Math.min(w * 0.80f, uiR * 6.2f);
+            float bh = uiR * 0.36f;
+            float topY = rcSize.bottom + Math.max(8f, uiR * 0.10f);
+            tmpRect.set(w * 0.5f - bw * 0.5f, topY, w * 0.5f + bw * 0.5f, topY + bh);
             c.drawRoundRect(tmpRect, bh * 0.4f, bh * 0.4f, bannerPaint);
             c.drawRoundRect(tmpRect, bh * 0.4f, bh * 0.4f, editPaint);
-            c.drawText(strEditHint, w * 0.5f, tmpRect.centerY() + smallTextPaint.getTextSize() * 0.35f, smallTextPaint);
+            c.drawText(strEditHint, w * 0.5f, tmpRect.centerY() + panelTextPaint.getTextSize() * 0.35f, panelTextPaint);
         }
     }
 
@@ -319,7 +449,8 @@ public class PadView extends View {
         if (!isOverlayActive()) return false;
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return false;
-        float r = baseRadius(w, h);
+        float uiR = baseRadius(w, h);
+        float r = uiR * padScale;
 
         int action = ev.getActionMasked();
         int idx = ev.getActionIndex();
@@ -327,11 +458,11 @@ public class PadView extends View {
         float x = ev.getX(idx), y = ev.getY(idx);
 
         if (editMode) {
-            return handleEditTouch(ev, action, idx, id, x, y, w, h, r);
+            return handleEditTouch(ev, action, idx, id, x, y, w, h, uiR, r);
         }
 
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            int hit = hitAction(x, y, w, h, r);
+            int hit = hitAction(x, y, w, h, uiR, r);
             if (hit == ACT_NONE) return false;
             if (hit == ACT_EDIT) {
                 releaseAllInputs();
@@ -413,12 +544,10 @@ public class PadView extends View {
     }
 
     private boolean handleEditTouch(MotionEvent ev, int action, int idx, int id,
-                                    float x, float y, int w, int h, float r) {
-        float mpw = r * 0.64f, mph = r * 0.34f;
-        float editCx = w * 0.590f, editCy = h * 0.075f;
-        float resetCx = w * 0.680f;
+                                    float x, float y, int w, int h, float uiR, float r) {
+        computeEditPanelRects(w, h, uiR);
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            if (Math.abs(x - editCx) <= mpw && Math.abs(y - editCy) <= mph) {
+            if (rcDone.contains(x, y)) {
                 editMode = false;
                 dragPtr = -1;
                 dragGrp = -1;
@@ -426,8 +555,32 @@ public class PadView extends View {
                 invalidate();
                 return true;
             }
-            if (Math.abs(x - resetCx) <= mpw && Math.abs(y - editCy) <= mph) {
+            if (rcReset.contains(x, y)) {
                 resetLayout();
+                return true;
+            }
+            if (rcTouchMouse.contains(x, y)) {
+                touchMouseEnabled = !touchMouseEnabled;
+                saveLayout();
+                invalidate();
+                return true;
+            }
+            if (rcSize.contains(x, y)) {
+                padScale = nextStep(padScale, SCALE_STEPS);
+                saveLayout();
+                invalidate();
+                return true;
+            }
+            if (rcOpacity.contains(x, y)) {
+                padOpacity = nextStep(padOpacity, OPACITY_STEPS);
+                saveLayout();
+                invalidate();
+                return true;
+            }
+            if (rcZone.contains(x, y)) {
+                stickZoneMul = nextStep(stickZoneMul, ZONE_STEPS);
+                saveLayout();
+                invalidate();
                 return true;
             }
             if (dragPtr == -1) {
@@ -544,10 +697,11 @@ public class PadView extends View {
         invalidate();
     }
 
-    private int hitAction(float x, float y, int w, int h, float r) {
-        /* Top-center Layout Edit pill */
+    private int hitAction(float x, float y, int w, int h, float uiR, float r) {
+        /* Top-center Layout Edit pill (unscaled hitbox so it always stays easy to tap) */
+        float eW = uiR * 0.62f, eH = uiR * 0.34f;
+        if (Math.abs(x - w * 0.590f) <= eW && Math.abs(y - h * 0.075f) <= eH) return ACT_EDIT;
         float mpw = r * 0.62f, mph = r * 0.34f;
-        if (Math.abs(x - w * 0.590f) <= mpw && Math.abs(y - h * 0.075f) <= mph) return ACT_EDIT;
         if (Math.abs(x - gx(GRP_BACK, w)) <= mpw && Math.abs(y - gy(GRP_BACK, h)) <= mph) return 4;
         if (Math.abs(x - gx(GRP_START, w)) <= mpw && Math.abs(y - gy(GRP_START, h)) <= mph) return 6;
 
@@ -579,9 +733,9 @@ public class PadView extends View {
         if (Math.hypot(x - (dx - dStep), y - dy) <= dHit) return 13;
         if (Math.hypot(x - (dx + dStep), y - dy) <= dHit) return 14;
 
-        /* Left & Right Joysticks */
-        if (Math.hypot(x - gx(GRP_LSTICK, w), y - gy(GRP_LSTICK, h)) <= r * 1.32f) return ACT_LSTICK;
-        if (Math.hypot(x - gx(GRP_RSTICK, w), y - gy(GRP_RSTICK, h)) <= r * 1.22f) return ACT_RSTICK;
+        /* Left & Right Joysticks (checked last so expanded floating stick zones never steal button taps) */
+        if (Math.hypot(x - gx(GRP_LSTICK, w), y - gy(GRP_LSTICK, h)) <= r * 1.32f * stickZoneMul) return ACT_LSTICK;
+        if (Math.hypot(x - gx(GRP_RSTICK, w), y - gy(GRP_RSTICK, h)) <= r * 1.22f * stickZoneMul) return ACT_RSTICK;
 
         return ACT_NONE;
     }

@@ -88,10 +88,12 @@ public class Bg3Activity extends Activity implements SurfaceHolder.Callback {
 
         SaveManager.cleanStaleLevelCache(this);
         SaveManager.applyPerformancePreset(this, preset, maxW, maxH);
+        boolean fastShadows = prefs.getBoolean(Launcher.PREF_FAST_SHADOWS, false);
+        boolean lowRam = SaveManager.isLowRamDevice(this);
         nativeSetEnv("BG3_PRESENT_MODE", "fifo");
         nativeSetEnv("BG3_CVRS", "0");
         nativeSetEnv("BG3_FAST_DITHER", "0");
-        nativeSetEnv("BG3_SHAD", "0");
+        nativeSetEnv("BG3_SHAD", fastShadows ? (lowRam ? "2" : "1") : "0");
         nativeSetEnv("BG3_FPS_CAP", preset == SaveManager.PRESET_CUSTOM ? "0" : "60");
         nativeSetEnv("BG3_STEAMDECK", preset == SaveManager.PRESET_CUSTOM ? "1" : "0");
         nativeSetEnv("BG3_SWAP_RB", prefs.getBoolean(Launcher.PREF_SWAP_RB, false) ? "1" : "0");
@@ -247,6 +249,9 @@ public class Bg3Activity extends Activity implements SurfaceHolder.Callback {
     }
 
     private boolean handleTouchMouse(View v, MotionEvent ev) {
+        if (padView != null && !padView.isTouchMouseEnabled()) {
+            return false;
+        }
         int vw = Math.max(1, v.getWidth());
         int vh = Math.max(1, v.getHeight());
         int mx = Math.round(ev.getX() * maxW / vw);

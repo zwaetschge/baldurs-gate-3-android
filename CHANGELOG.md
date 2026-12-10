@@ -2,6 +2,20 @@
 
 All notable changes to **Baldur's Gate 3 for Android (Clean-Room Lazy JIT & Self-Build AOT)** will be documented in this file.
 
+## [0.2.23] - 2026-12-10
+
+### Fixed & Added (8 GB Act 3 Streaming Headroom, Opt-In Fast Shadows FPS Boost & In-Game Virtual Controller Customization — Issues #9, #6, #5)
+- **Fixed Missing Buildings / Textures Right After Act 3 Save Load on 8 GB Devices (`runtime/src/vk_bridge.c` — Issue #9):**
+  - Raised 8 GB `low_ram` VRAM cap from `1792 / 1280 MiB` → `2048 / 1536 MiB` and delayed dynamic `heapBudget` tightening (`< 1024 MB`) and `92%` usage pressure (`< 650 MB` instead of `< 1150 MB`). Previously, when `MemAvailable` sat at a healthy `740–830 MB` right after loading Rivington/Act 3, the `< 1150 MB` threshold faked `94%` of `680 MB` VRAM usage and caused BG3's Virtual Texture & mesh streamer to stall buildings/minimap tiles.
+- **Opt-In `Fast Shadows (FPS): Off / On` Launcher Toggle (`Launcher.java`, `Bg3Activity.java`, EN+DE — Issue #9):**
+  - Restores the `v0.2.20` **`+5–10 FPS`** GPU boost (`BG3_SHAD=2` on `<=9.5 GB`, `BG3_SHAD=1` on `>9.5 GB` — bringing Act 1 back to `30–40 FPS` and Act 3 to `20–25 FPS` on Adreno 740/730) as a clean opt-in toggle while keeping default `Off` for 100% zero shadow shimmer during camera pans.
+- **In-Game Touch-to-Mouse Toggle + Virtual Controller Size, Opacity & Floating Stick Zone (`PadView.java`, `Bg3Activity.java`, EN+DE — Issues #6 & #5):**
+  - Tapping **`Layout`** in-game now opens a compact 2-row customization bar (zero HUD clutter during normal play; all settings persisted across launches):
+    - **`Touch Mouse: On / Off`** (`#6`): Disable background screen taps live in-game so accidental touches never kick BG3 out of Controller UI, and re-enable anytime without restarting.
+    - **`Size: 80% / 100% / 120% / 140%`** (`#5`): Scales virtual buttons, triggers, and sticks proportionally.
+    - **`Opacity: 30% / 50% / 75% / 100%`** (`#5`): Live-previews and sets controller overlay transparency.
+    - **`Stick Zone: 1.0× / 1.5× / 2.0× / 2.5×`** (`#5`): Expands Left & Right floating-stick touch activation radius with a dashed cyan zone preview in edit mode (checked after buttons so nearby buttons are never stolen).
+
 ## [0.2.22] - 2026-12-10
 
 ### Fixed (Flickering/Missing Textures, Broken Water, Intro Flicker & 8 GB Act 3 Freezes/OOM — Issues #8 & #9)

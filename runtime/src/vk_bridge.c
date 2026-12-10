@@ -4552,10 +4552,10 @@ static void vk_get_vram_caps(VkDeviceSize *out_heap, VkDeviceSize *out_budget) {
     uint64_t heap_mb = 6144ULL;
     uint64_t budg_mb = 5120ULL;
     if (bg3_is_low_ram()) {
-        /* 8 GB Android device profile: cap unified VRAM so BG3's VMA & VT streamer stay safely
-         * inside Android lmkd limits even in Act 3 Lower City (avoiding >2.2 GB GL mtrack bloat). */
-        heap_mb = 1792ULL;
-        budg_mb = 1280ULL;
+        /* 8 GB Android device profile: cap unified VRAM safely inside Android lmkd limits while
+         * leaving enough headroom for Act 3 Rivington/Lower City Virtual Texture & building streaming. */
+        heap_mb = 2048ULL;
+        budg_mb = 1536ULL;
     } else if (phys_mb <= 13500ULL) {
         /* 12 GB Android device profile. */
         heap_mb = 4096ULL;
@@ -4617,9 +4617,12 @@ static int32_t vk_custom_GetPhysicalDeviceMemoryProperties2(SeCpu *c, void *ctx)
         vk_get_vram_caps(NULL, &max_budget);
         int low_ram = bg3_is_low_ram();
         uint64_t avail_mb = low_ram ? vk_read_mem_available_mb() : 4096ULL;
-        if (low_ram && avail_mb < 1536ULL) {
-            /* Dynamically tighten reported budget as system MemAvailable drops so BG3 evicts VT/assets cleanly. */
-            uint64_t dyn_mb = (avail_mb > 768ULL) ? (680ULL + ((avail_mb - 768ULL) * 600ULL) / 768ULL) : 680ULL;
+        if (low_ram && avail_mb < 1024ULL) {
+            /* Only tighten reported VRAM budget when MemAvailable drops below 1 GiB so Act 3
+             * saves can stream all buildings, ground VT tiles, and minimap textures cleanly (#9). */
+            uint64_t dyn_mb = (avail_mb > 512ULL)
+                ? (960ULL + ((avail_mb - 512ULL) * 576ULL) / 512ULL)
+                : 768ULL;
             VkDeviceSize dyn_b = (VkDeviceSize)dyn_mb * 1024ULL * 1024ULL;
             if (dyn_b < max_budget) max_budget = dyn_b;
         }
@@ -4628,8 +4631,8 @@ static int32_t vk_custom_GetPhysicalDeviceMemoryProperties2(SeCpu *c, void *ctx)
                 VkPhysicalDeviceMemoryBudgetPropertiesEXT *b = (VkPhysicalDeviceMemoryBudgetPropertiesEXT *)s;
                 for (uint32_t i = 0; i < VK_MAX_MEMORY_HEAPS; i++) {
                     if (b->heapBudget[i] > max_budget) b->heapBudget[i] = max_budget;
-                    if (low_ram && avail_mb < 1150ULL && b->heapBudget[i] > 0) {
-                        VkDeviceSize pressure_usage = (b->heapBudget[i] * 94ULL) / 100ULL;
+                    if (low_ram && avail_mb < 650ULL && b->heapBudget[i] > 0) {
+                        VkDeviceSize pressure_usage = (b->heapBudget[i] * 92ULL) / 100ULL;
                         if (b->heapUsage[i] < pressure_usage) b->heapUsage[i] = pressure_usage;
                     }
                 }
