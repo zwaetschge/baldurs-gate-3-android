@@ -53,7 +53,6 @@
     <string name="pad_opacity">Opacity: %1$d%%</string>
     <string name="pad_stick_zone">Stick Zone: %1$s</string>
     <string name="pad_edit_hint">Drag controls to move · Tap options above · Done to save</string>
-    <string name="btn_fast_shadows">Fast Shadows (FPS): %1$s</string>
     <string name="state_on">On</string>
     <string name="state_off">Off</string>
     <string name="drv_importing">Importing custom Vulkan driver …</string>

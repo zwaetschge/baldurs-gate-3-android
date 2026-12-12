@@ -53,7 +53,6 @@
     <string name="pad_opacity">Deckkraft: %1$d%%</string>
     <string name="pad_stick_zone">Stick-Zone: %1$s</string>
     <string name="pad_edit_hint">Steuerung ziehen · Optionen oben tippen · Fertig zum Speichern</string>
-    <string name="btn_fast_shadows">Schnelle Schatten (FPS): %1$s</string>
     <string name="state_on">An</string>
     <string name="state_off">Aus</string>
     <string name="drv_importing">Benutzerdefinierter Vulkan-Treiber wird importiert …</string>

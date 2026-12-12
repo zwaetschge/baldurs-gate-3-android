@@ -29,7 +29,6 @@ public class Launcher extends Activity {
     public static final String PREF_SWAP_RB = "swap_rb"; // boolean: fix blue tint (R<->B channel swap on Turnip/Android 13)
     public static final String PREF_PAD_MODE = "pad_mode"; // 0=Auto, 1=Always On, 2=Off
     public static final String PREF_TOUCH_MOUSE = "touch_mouse"; // boolean: screen taps send mouse events (default true)
-    public static final String PREF_FAST_SHADOWS = "fast_shadows"; // boolean: opt-in temporal shadow amortization (+5-10 FPS)
     private static final int REQ_FOLDER = 1001;
     private static final int REQ_ZIP = 1002;
     private static final int REQ_DRIVER = 1003;
@@ -52,7 +51,6 @@ public class Launcher extends Activity {
     private Button removeDrvBtn;
     private Button swapRbBtn;
     private Button padModeBtn;
-    private Button fastShadowsBtn;
     private Button copyLogBtn;
     private Button exportLogBtn;
     private CustomDriverManager customDrivers;
@@ -309,10 +307,6 @@ public class Launcher extends Activity {
         presetBtn.setOnClickListener(v -> cyclePerfPreset());
         perfRow.addView(presetBtn);
 
-        fastShadowsBtn = makeButton("", "#2B2936");
-        fastShadowsBtn.setOnClickListener(v -> toggleFastShadows());
-        perfRow.addView(fastShadowsBtn);
-
         importSaveBtn = makeButton(getString(R.string.btn_import_save), "#2B2936");
         importSaveBtn.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -354,7 +348,6 @@ public class Launcher extends Activity {
         updateSwapRbButton();
         updatePadModeButton();
         updatePresetButton();
-        updateFastShadowsButton();
         updateAspectButton();
 
         helpView = new TextView(this);
@@ -453,21 +446,6 @@ public class Launcher extends Activity {
         presetBtn.setText(getString(R.string.btn_perf_preset, label));
     }
 
-    private void updateFastShadowsButton() {
-        if (fastShadowsBtn == null) return;
-        boolean on = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_FAST_SHADOWS, false);
-        String state = getString(on ? R.string.state_on : R.string.state_off);
-        fastShadowsBtn.setText(getString(R.string.btn_fast_shadows, state));
-        fastShadowsBtn.setBackgroundColor(Color.parseColor(on ? "#263B52" : "#2B2936"));
-    }
-
-    private void toggleFastShadows() {
-        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        boolean next = !prefs.getBoolean(PREF_FAST_SHADOWS, false);
-        prefs.edit().putBoolean(PREF_FAST_SHADOWS, next).apply();
-        updateFastShadowsButton();
-    }
-
     private void updateAspectButton() {
         if (aspectBtn == null) return;
         int a = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PREF_ASPECT_MODE, 0);
@@ -549,12 +527,11 @@ public class Launcher extends Activity {
                 .append(", SDK ").append(android.os.Build.VERSION.SDK_INT)
                 .append(", ABI ").append(abi).append(")\n");
         boolean swapRb = prefs.getBoolean(PREF_SWAP_RB, false);
-        boolean fastShad = prefs.getBoolean(PREF_FAST_SHADOWS, false);
         boolean touchMouse = prefs.getBoolean(PREF_TOUCH_MOUSE, true);
         sb.append("Settings: res=").append(resStr).append(" | aspect=").append(aspectStr)
                 .append(" | preset=").append(presetStr)
                 .append(" | swap_rb=").append(swapRb ? "on" : "off")
-                .append(" | fast_shadows=").append(fastShad ? "on" : "off")
+                .append(" | fast_shadows=off")
                 .append(" | touch_mouse=").append(touchMouse ? "on" : "off").append('\n');
         sb.append("Vulkan Driver Config: ").append(customDrivers.getMode()).append(" | Custom: ").append(customInfo).append('\n');
         sb.append("Vulkan Driver Last Active: ").append(lastNative).append('\n');
